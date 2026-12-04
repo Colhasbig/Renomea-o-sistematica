@@ -5,7 +5,9 @@ Como usar:
   1. Adicione os PDFs (botão ou arrastando para a janela)
   2. O programa lê cada PDF e sugere o novo nome: MARCA_NF_xxxx_PD_xxxx.pdf
      (se não achar a NF, fica MARCA_PD_xxxx.pdf)
-  3. Confira a tabela. Dê duplo clique em Marca, NF ou Pedido para corrigir.
+  3. Confira a tabela. Dê duplo clique em Marca, NF, Pedido ou Novo nome para
+     corrigir. Correções de marca são APRENDIDAS: da próxima vez que vier um
+     PDF do mesmo fornecedor (mesmo CNPJ), a marca já sai certa.
   4. Clique em "Renomear".
 
 Rodar:  python app.py
@@ -20,6 +22,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import cnpj_online
 import leitor
 
 # Arrastar e soltar é opcional: só funciona se o pacote tkinterdnd2 estiver instalado
@@ -29,19 +32,21 @@ try:
 except ImportError:
     TemDnD = False
 
-COLUNAS = ("arquivo", "marca", "nf", "pedido", "novo", "status")
-TITULOS = {"arquivo": "Arquivo atual", "marca": "Marca", "nf": "NF",
-           "pedido": "Pedido", "novo": "Novo nome", "status": "Status"}
-LARGURAS = {"arquivo": 260, "marca": 120, "nf": 80, "pedido": 90,
-            "novo": 300, "status": 190}
-EDITAVEIS = {"marca", "nf", "pedido"}
+COLUNAS = ("arquivo", "marca", "nf", "pedido", "fornecedor", "novo", "status")
+TITULOS = {"arquivo": "Arquivo atual", "marca": "Marca", "nf": "NF", "pedido": "Pedido",
+           "fornecedor": "Fornecedor (Receita)", "novo": "Novo nome", "status": "Status"}
+LARGURAS = {"arquivo": 210, "marca": 110, "nf": 75, "pedido": 80,
+            "fornecedor": 230, "novo": 280, "status": 190}
+ARQUIVO_CONFIG = cnpj_online.PASTA_DADOS / "config.json"
+PREFERENCIAS = {"Nome fantasia": "fantasia", "Razão social": "razao"}
+EDITAVEIS = {"marca", "nf", "pedido", "novo"}
 
 
 class App:
     def __init__(self, raiz: tk.Tk):
         self.raiz = raiz
         raiz.title("Renomeador de Pedidos")
-        raiz.geometry("1100x560")
+        raiz.geometry("1220x580")
         raiz.minsize(800, 400)
 
         self.resultados: dict[str, leitor.Resultado] = {}  # id da linha -> dados
@@ -53,6 +58,14 @@ class App:
         self.pasta_destino: Path | None = None
         self.enfileirados = 0  # quantos PDFs entraram na fila
         self.lidos = 0         # quantos já foram lidos
+
+        # Configurações (lidas pela thread de leitura como valores simples)
+        config = self._ler_config()
+        self.cfg_online = bool(config.get("consultar_online", True))
+        self.cfg_preferencia = config.get("preferencia", "fantasia")
+        self.var_online = tk.BooleanVar(value=self.cfg_online)
+        self.var_pref = tk.StringVar(value=next(
+            (k for k, v in PREFERENCIAS.items() if v == self.cfg_preferencia), "Nome fantasia"))
 
         self._montar_tela()
         threading.Thread(target=self._trabalhador, daemon=True).start()
@@ -68,6 +81,7 @@ class App:
         ttk.Button(barra, text="➕ Adicionar PDFs", command=self.escolher_arquivos).pack(side="left")
         ttk.Button(barra, text="📁 Adicionar pasta", command=self.escolher_pasta).pack(side="left", padx=6)
         ttk.Button(barra, text="🗑 Limpar lista", command=self.limpar).pack(side="left")
+        ttk.Button(barra, text="📚 Marcas aprendidas", command=self.abrir_marcas).pack(side="left", padx=6)
         self.btn_desfazer = ttk.Button(barra, text="↩ Desfazer", command=self.desfazer, state="disabled")
         self.btn_desfazer.pack(side="right")
         self.btn_renomear = ttk.Button(barra, text="✔ Renomear", command=self.renomear)
@@ -81,6 +95,16 @@ class App:
                         variable=self.modo, command=self._escolher_destino).pack(side="left", padx=12)
         self.lbl_destino = ttk.Label(opcoes, text="", foreground="#555")
         self.lbl_destino.pack(side="left")
+
+        receita = ttk.Frame(self.raiz, padding=(10, 0, 10, 6))
+        receita.pack(fill="x")
+        ttk.Checkbutton(receita, text="🌐 Consultar o CNPJ do fornecedor na Receita (precisa de internet)",
+                        variable=self.var_online, command=self._mudou_config).pack(side="left")
+        ttk.Label(receita, text="   Marca pela Receita:").pack(side="left")
+        escolha = ttk.Combobox(receita, textvariable=self.var_pref, values=list(PREFERENCIAS),
+                               state="readonly", width=14)
+        escolha.pack(side="left", padx=4)
+        escolha.bind("<<ComboboxSelected>>", lambda e: self._mudou_config())
 
         quadro = ttk.Frame(self.raiz, padding=(10, 0, 10, 0))
         quadro.pack(fill="both", expand=True)
@@ -104,9 +128,10 @@ class App:
         rodape.pack(fill="x")
         self.progresso = ttk.Progressbar(rodape, mode="determinate", length=220)
         self.progresso.pack(side="right")
-        dica = "Arraste PDFs para a janela ou use os botões. Duplo clique em Marca/NF/Pedido para corrigir."
+        dica = ("Arraste PDFs para a janela ou use os botões. "
+                "Duplo clique numa célula para corrigir: o programa aprende a marca.")
         if not TemDnD:
-            dica = "Use os botões para adicionar PDFs. Duplo clique em Marca/NF/Pedido para corrigir."
+            dica = "Use os botões para adicionar PDFs. Duplo clique numa célula para corrigir."
         self.lbl_status = ttk.Label(rodape, text=dica)
         self.lbl_status.pack(side="left")
 
@@ -167,7 +192,9 @@ class App:
                 self.saida.put(("fim", linha, None))
                 continue
             self.saida.put(("lendo", linha, None))
-            resultado = leitor.ler_pdf(atual.arquivo, self.marcas)
+            resultado = leitor.ler_pdf(atual.arquivo, self.marcas,
+                                       consultar_online=self.cfg_online,
+                                       preferencia=self.cfg_preferencia)
             self.saida.put(("fim", linha, resultado))
 
     def _conferir_saida(self):
@@ -193,6 +220,7 @@ class App:
             return
         self.resultados[linha] = resultado
         self._redesenhar(linha)
+        self._harmonizar(resultado.cnpj)
         restantes = self.fila.qsize()
         self.lbl_status.config(text=f"Lendo... faltam {restantes}" if restantes else
                                "Leitura concluída. Confira a tabela e clique em Renomear.")
@@ -205,12 +233,25 @@ class App:
                 status, tag = f"❌ {r.erro}", "erro"
             elif r.erro:
                 status, tag = f"⚠ {r.erro}", "revisar"
-            elif not r.nf:
-                status, tag = "✓ Pronto (sem NF)", "ok"
+            elif r.aviso:
+                status, tag = f"⚠ {r.aviso}", "revisar"
+            elif r.nome_manual:
+                status, tag = "✓ Nome digitado", "ok"
             else:
-                status, tag = "✓ Pronto", "ok"
-        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido, novo, status),
-                         tags=(tag,))
+                status = "✓ Pronto" + (" (sem NF)" if not r.nf else "")
+                status += {"aprendida": " · marca aprendida", "receita": " · Receita"}.get(r.fonte_marca, "")
+                if r.fonte_marca == "pdf" and self.cfg_online and r.cnpj:
+                    status += " · sem consulta (internet?)"
+                tag = "ok"
+        fantasia = r.receita_fantasia
+        if leitor.normalizar(fantasia).strip() in leitor.FANTASIAS_INUTEIS:
+            fantasia = ""  # "MATRIZ", "FILIAL"... não ajudam
+        fornecedor = f"{fantasia} ({r.receita_razao})" if fantasia and r.receita_razao \
+            else (fantasia or r.receita_razao)
+        if fornecedor and not r.receita_confirmada:
+            fornecedor = "⚠ " + fornecedor
+        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido,
+                                        fornecedor or "—", novo, status), tags=(tag,))
 
     # ----------------------------------------------------- edição manual
     def _editar_celula(self, evento):
@@ -229,21 +270,141 @@ class App:
         caixa.focus()
 
         def salvar(_=None):
+            if not caixa.winfo_exists():
+                return
             valor = caixa.get().strip()
             caixa.destroy()
-            r = self.resultados[linha]
-            if nome_coluna == "marca":
-                r.marca = leitor.limpar_para_nome(valor)
-            else:
-                valor = "".join(ch for ch in valor if ch.isdigit())
-                setattr(r, nome_coluna, valor)
-            faltando = [n for n, v in (("marca", r.marca), ("pedido", r.pedido)) if not v]
-            r.erro = ("Não encontrado: " + ", ".join(faltando)) if faltando else ""
-            self._redesenhar(linha)
+            self._aplicar_edicao(linha, nome_coluna, valor)
 
         caixa.bind("<Return>", salvar)
         caixa.bind("<FocusOut>", salvar)
         caixa.bind("<Escape>", lambda e: caixa.destroy())
+
+    def _aplicar_edicao(self, linha, coluna, valor):
+        r = self.resultados[linha]
+        if "feito" in self.tabela.item(linha, "tags"):
+            return  # já renomeado: não mexe mais
+        marca_antes = r.marca
+        r.aviso = ""  # o usuário mexeu: considera conferido
+        if coluna == "novo":
+            partes = leitor.interpretar_nome(valor)
+            if partes:  # seguiu o padrão MARCA_NF_x_PD_y: separa e aprende
+                r.marca, r.nf, r.pedido = partes["marca"], partes["nf"], partes["pedido"]
+                r.nome_manual = ""
+            else:       # nome livre: usa como está
+                r.nome_manual = leitor.nome_de_arquivo_livre(valor)
+        elif coluna == "marca":
+            r.marca, r.nome_manual = leitor.limpar_para_nome(valor), ""
+        else:
+            setattr(r, coluna, "".join(ch for ch in valor if ch.isdigit()))
+            r.nome_manual = ""
+        r.conferir()
+
+        # Aprendizado: a marca mudou na mão => guarda para o fornecedor
+        if r.marca and r.marca != marca_antes:
+            onde = leitor.aprender(r, r.marca, self.marcas)
+            r.marca_aprendida = True
+            outras = self._reaplicar_aprendizado(ignorar=linha)
+            msg = f"Aprendido: {r.marca}"
+            if r.cnpj:
+                msg += f" (CNPJ {r.cnpj})"
+            if outras:
+                msg += f" · aplicado em mais {outras} PDF(s) da lista"
+            if not onde:
+                msg += " · ATENÇÃO: não consegui salvar o marcas.json"
+            self.lbl_status.config(text=msg)
+        self._redesenhar(linha)
+
+    def _reaplicar_aprendizado(self, ignorar=None) -> int:
+        mudou = 0
+        for linha, r in self.resultados.items():
+            if linha == ignorar or r.nome_manual or "feito" in self.tabela.item(linha, "tags"):
+                continue
+            if leitor.aplicar_aprendizado(r, self.marcas):
+                self._redesenhar(linha)
+                mudou += 1
+        return mudou
+
+    def _harmonizar(self, cnpj: str):
+        """
+        PDFs do mesmo fornecedor (mesmo CNPJ) às vezes saem com nomes um pouco
+        diferentes (ex.: CABOMAQ e CABOMAQFOREST). Usa o mais curto para todos.
+        """
+        if not cnpj:
+            return
+        linhas = [l for l, r in self.resultados.items()
+                  if cnpj in (r.cnpjs or [r.cnpj]) and r.marca and r.fonte_marca == "pdf" and not r.nome_manual
+                  and "feito" not in self.tabela.item(l, "tags")]
+        if len(linhas) < 2:
+            return
+        menor = min((self.resultados[l].marca for l in linhas), key=len)
+        for l in linhas:
+            r = self.resultados[l]
+            if r.marca != menor and r.marca.startswith(menor):
+                r.marca = menor
+                self._redesenhar(l)
+
+    # ------------------------------------------------------ configurações
+    def _ler_config(self) -> dict:
+        try:
+            import json
+            return json.loads(ARQUIVO_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _mudou_config(self):
+        import json
+        self.cfg_online = self.var_online.get()
+        self.cfg_preferencia = PREFERENCIAS.get(self.var_pref.get(), "fantasia")
+        try:
+            ARQUIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            ARQUIVO_CONFIG.write_text(json.dumps({"consultar_online": self.cfg_online,
+                                                  "preferencia": self.cfg_preferencia}), encoding="utf-8")
+        except OSError:
+            pass
+        # Reaplica nos PDFs já lidos usando o que já foi consultado (sem nova consulta)
+        for linha, r in self.resultados.items():
+            if r.fonte_marca not in ("receita", "pdf") or r.nome_manual \
+                    or "feito" in self.tabela.item(linha, "tags"):
+                continue
+            info = cnpj_online.do_cache(r.cnpj) if (self.cfg_online and r.cnpj) else None
+            if info and r.receita_confirmada:
+                r.marca, r.fonte_marca = leitor.marca_pela_receita(info, self.cfg_preferencia), "receita"
+                self._redesenhar(linha)
+
+    def abrir_marcas(self):
+        """Janela para ver e apagar o que o programa aprendeu."""
+        janela = tk.Toplevel(self.raiz)
+        janela.title("Marcas aprendidas")
+        janela.geometry("520x360")
+        ttk.Label(janela, padding=8, wraplength=500, text="Fornecedores que o programa já reconhece. "
+                  "Para ensinar um novo, corrija a marca na tabela.").pack(anchor="w")
+        lista = ttk.Treeview(janela, columns=("chave", "marca"), show="headings")
+        lista.heading("chave", text="CNPJ / trecho da razão social")
+        lista.heading("marca", text="Marca")
+        lista.column("chave", width=320)
+        lista.column("marca", width=160)
+        lista.pack(fill="both", expand=True, padx=8)
+
+        def preencher():
+            lista.delete(*lista.get_children())
+            for cnpj, marca in sorted(self.marcas["por_cnpj"].items(), key=lambda x: x[1]):
+                lista.insert("", "end", values=(f"CNPJ {cnpj}", marca), tags=("por_cnpj", cnpj))
+            for nome, marca in sorted(self.marcas["por_nome"].items(), key=lambda x: x[1]):
+                lista.insert("", "end", values=(nome, marca), tags=("por_nome", nome))
+
+        def remover():
+            for item in lista.selection():
+                tipo, chave = lista.item(item, "tags")
+                self.marcas[tipo].pop(str(chave), None)
+            leitor.salvar_marcas(self.marcas)
+            preencher()
+
+        botoes = ttk.Frame(janela, padding=8)
+        botoes.pack(fill="x")
+        ttk.Button(botoes, text="Remover selecionadas", command=remover).pack(side="left")
+        ttk.Button(botoes, text="Fechar", command=janela.destroy).pack(side="right")
+        preencher()
 
     # ---------------------------------------------------------- renomear
     def _escolher_destino(self):
@@ -276,11 +437,26 @@ class App:
             if not self.pasta_destino:
                 return
 
+        com_aviso = [l for l, r in self.resultados.items()
+                     if r.aviso and r.novo_nome() and "feito" not in self.tabela.item(l, "tags")]
+        incluir_avisos = True
+        if com_aviso:
+            resposta = messagebox.askyesnocancel(
+                "Conferir antes",
+                f"{len(com_aviso)} arquivo(s) estão em amarelo: o nome do fornecedor na "
+                "Receita não bate com o que está escrito no PDF.\n\n"
+                "Sim = renomear todos mesmo assim\n"
+                "Não = renomear só os que estão OK (os amarelos ficam para você conferir)\n"
+                "Cancelar = não renomear nada")
+            if resposta is None:
+                return
+            incluir_avisos = resposta
+
         feitos, pulados, falhas = [], 0, []
         for linha, r in self.resultados.items():
             novo_nome = r.novo_nome()
             tag_atual = self.tabela.item(linha, "tags")
-            if not novo_nome or "feito" in tag_atual:
+            if not novo_nome or "feito" in tag_atual or (r.aviso and not incluir_avisos):
                 pulados += 1
                 continue
             pasta = self.pasta_destino if copiar else r.arquivo.parent
@@ -304,7 +480,7 @@ class App:
         total_ok = sum(1 for l in self.resultados if "feito" in self.tabela.item(l, "tags"))
         msg = f"{total_ok} arquivo(s) {'copiado(s)' if copiar else 'renomeado(s)'}."
         if pulados:
-            msg += f"\n{pulados} pulado(s) (já feitos ou sem dados suficientes)."
+            msg += f"\n{pulados} pulado(s) (já feitos, sem dados suficientes ou para conferir)."
         if falhas:
             msg += "\n\nFalhas:\n" + "\n".join(falhas[:10])
         self.lbl_status.config(text=msg.split("\n")[0])

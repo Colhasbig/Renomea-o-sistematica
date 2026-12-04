@@ -6,13 +6,13 @@ Aplicativo de computador que lê PDFs de **pedido de compra + nota fiscal (DANFE
 ARICANDUVA_NF_913477_PD_4653501.pdf
 ```
 
-Se o PDF não tiver NF, ela fica de fora do nome:
+A marca é só o **nome principal** do fornecedor (ex.: "COMERCIAL ELETRICA ARICANDUVA LTDA" vira `ARICANDUVA`). Se o PDF não tiver NF, ela fica de fora do nome:
 
 ```
 ARICANDUVA_PD_4659701.pdf
 ```
 
-Funciona com PDFs digitais e também com **PDFs escaneados** (CamScanner etc.), usando OCR que roda no próprio computador, sem internet e sem instalar nada além dos pacotes Python.
+Funciona com PDFs digitais e também com **PDFs escaneados**, inclusive páginas escaneadas de lado, (CamScanner etc.), usando OCR que roda no próprio computador, sem internet e sem instalar nada além dos pacotes Python.
 
 ## Como usar
 
@@ -23,7 +23,7 @@ Funciona com PDFs digitais e também com **PDFs escaneados** (CamScanner etc.), 
    - 🟩 verde: pronto
    - 🟨 amarelo: falta algum dado, confira
    - 🟥 vermelho: não dá para renomear
-   - Dê **duplo clique** em Marca, NF ou Pedido para corrigir na mão.
+   - Dê **duplo clique** em Marca, NF, Pedido ou Novo nome para corrigir.
 5. Clique em **Renomear**. Se errar, use **Desfazer**.
 
 Se você marcar *"Salvar cópias renomeadas em outra pasta"*, os originais ficam intactos.
@@ -45,28 +45,54 @@ Dê dois cliques em `gerar_executavel.bat`. O programa fica em `dist\RenomeadorP
 
 | Dado | Onde procura |
 |---|---|
-| **Pedido** | `PEDIDO DE COMPRA NR: 4653501` |
-| **NF** | Na DANFE: `Nº 000.913.477` → `913477`. Se não houver DANFE, procura `NF 913477` nas observações do pedido. |
-| **Marca** | Campo `Cliente :` do pedido (ou o emitente da DANFE), sem palavras genéricas como COMERCIAL, ELETRICA, LTDA... |
+| **Pedido** | `PEDIDO DE COMPRA NR: 4653501` (pedido da FIC) |
+| **NF** | 1º a chave de acesso da DANFE (44 dígitos, conferida pelo dígito verificador, então o número sai exato). 2º o `Nº 000.913.477` do cabeçalho. 3º `NF 913477` nas observações do pedido. Se não achar, a NF fica fora do nome. |
+| **Marca** | 1º o que o programa já aprendeu (pelo CNPJ do fornecedor). 2º o nome oficial na Receita, consultando o CNPJ. 3º sem internet: o nome principal do campo `Cliente :` do pedido, conferido com o emitente da DANFE. |
 
-### Ajustar o nome das marcas: `marcas.json`
+## Consulta do CNPJ na Receita (nome sem erro)
 
-Se a marca sair errada para um fornecedor, cadastre no `marcas.json`:
+O programa lê o CNPJ do fornecedor no PDF. Esse número é conferido pelo dígito verificador, então não sai errado. Com ele, o programa consulta a base pública da Receita Federal pela internet e usa o **nome oficial** da empresa, sem depender do OCR:
+
+- **Nome fantasia** (padrão): ex. `JNG`. Se a empresa não tiver nome fantasia, ou se ele for só "MATRIZ"/"FILIAL", usa a razão social.
+- **Razão social**: ex. "JOINING COMERCIO ELETRO-ELETRICOS LTDA" vira `JOINING`.
+
+A coluna **Fornecedor (Receita)** mostra o nome oficial para você conferir.
+
+- A consulta é gratuita e não precisa de cadastro. Ela usa a BrasilAPI, com CNPJ.ws e ReceitaWS de reserva.
+- Cada CNPJ é consultado **uma vez só** e fica guardado no computador. Da segunda vez, funciona até sem internet.
+- Sem internet, o programa usa o nome lido no PDF, como antes.
+- O que você ensinou ao programa (correções) sempre tem prioridade sobre a Receita.
+- **Trava de segurança:** o CNPJ pode ser lido de outro lugar do PDF, ou a consulta pode trazer outra empresa. Por isso, o nome da Receita **só é usado se também estiver escrito no PDF**. A comparação tolera pequenos erros de OCR. Se não bater, o programa mantém o nome lido no PDF, pinta a linha de amarelo com o aviso ("o CNPJ X é de Y, mas esse nome não aparece no PDF") e, ao clicar em Renomear, pergunta se renomeia os amarelos ou deixa para você conferir.
+- Para desligar, desmarque **🌐 Consultar o CNPJ do fornecedor na Receita**.
+
+Testar pelo terminal: `python cnpj_online.py 03317342000128`
+
+## O programa aprende com as suas correções
+
+Se a marca sair diferente do que você usa (ex.: saiu `JOINING` e vocês chamam de `JNG`):
+
+- dê duplo clique na **Marca** e digite `JNG`, **ou**
+- dê duplo clique no **Novo nome** e digite `JNG_NF_775245_PD_4652501`.
+
+O programa guarda `CNPJ do fornecedor → JNG` no `marcas.json`. Daí em diante, todo PDF desse fornecedor já sai como `JNG`, e os outros PDFs dele que estiverem na lista são corrigidos na hora. O botão **📚 Marcas aprendidas** mostra o que ele já sabe e permite apagar.
+
+Se você digitar no Novo nome algo fora do padrão (ex.: `Pedido Cabomaq sem nota`), o arquivo recebe exatamente esse nome, e nada é aprendido.
+
+O `marcas.json` também pode ser editado à mão:
 
 ```json
 {
-  "ARICANDUVA": "ARICANDUVA",
-  "SAO JOSE MATERIAIS": "SAOJOSE"
+  "por_cnpj": { "03317342000128": "JNG" },
+  "por_nome": { "ARICANDUVA": "ARICANDUVA" }
 }
 ```
-
-À esquerda vai um trecho da razão social; à direita, como a marca deve aparecer no nome do arquivo.
 
 ## Estrutura
 
 ```
 app.py                 interface (tkinter)
 leitor.py              leitura do PDF, OCR e extração dos dados
+cnpj_online.py         consulta do CNPJ na Receita (com cache)
 marcas.json            apelidos de marcas (editável)
 tests/test_leitor.py   testes da extração
 gerar_executavel.bat   gera o .exe com PyInstaller
