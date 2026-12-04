@@ -65,3 +65,28 @@ def test_nome_final():
     assert r.novo_nome() == "ARICANDUVA_PD_4653501.pdf"
     r.pedido = ""
     assert r.novo_nome() == ""  # sem NF e sem pedido: não renomeia
+
+
+def test_ocr_em_pdf_escaneado(tmp_path):
+    """Cria um PDF só com imagem (como um escaneado) e confere a leitura por OCR."""
+    import pymupdf
+
+    leitor_doc = pymupdf.open()
+    pagina = leitor_doc.new_page()
+    linhas = [
+        "PEDIDO DE COMPRA NR: 4653501",
+        "Cliente : COMERCIAL ELETRICA ARICANDUVA",
+        "OBS: NF 913477",
+    ]
+    for i, linha in enumerate(linhas):
+        pagina.insert_text((60, 100 + i * 40), linha, fontsize=16)
+    imagem = pagina.get_pixmap(dpi=200)
+
+    escaneado = pymupdf.open()
+    nova = escaneado.new_page()
+    nova.insert_image(nova.rect, pixmap=imagem)
+    arquivo = tmp_path / "escaneado.pdf"
+    escaneado.save(arquivo)
+
+    r = leitor.ler_pdf(arquivo, {})
+    assert r.novo_nome() == "ARICANDUVA_NF_913477_PD_4653501.pdf"

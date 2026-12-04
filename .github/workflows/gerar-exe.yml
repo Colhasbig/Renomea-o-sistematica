@@ -1,0 +1,41 @@
+name: Gerar executável (Windows)
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Instalar dependências
+        run: python -m pip install -r requirements.txt pyinstaller pytest
+
+      - name: Testar a leitura (inclui OCR)
+        run: python -m pytest -q tests
+
+      - name: Gerar RenomeadorPedidos.exe
+        run: >
+          python -m PyInstaller --noconfirm --onefile --windowed
+          --name RenomeadorPedidos
+          --collect-all rapidocr_onnxruntime
+          --collect-all tkinterdnd2
+          app.py
+
+      - name: Juntar arquivos
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pacote | Out-Null
+          Copy-Item dist/RenomeadorPedidos.exe, marcas.json, README.md pacote/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RenomeadorPedidos-Windows
+          path: pacote/
+          retention-days: 30
