@@ -1,4 +1,10 @@
 {
-  "_como_usar": "Esquerda: um trecho da razão social do fornecedor. Direita: como a marca deve aparecer no nome do arquivo. Fornecedores que não estão aqui são detectados automaticamente.",
-  "ARICANDUVA": "ARICANDUVA"
+  "_como_usar": "Marcas aprendidas. por_cnpj: CNPJ do fornecedor -> marca. por_nome: trecho da razão social (maiúsculas, sem espaços) -> marca. Pode editar à mão ou corrigir a marca dentro do programa.",
+  "por_cnpj": {
+    "00478805000145": "ARICANDUVA",
+    "19160793000134": "ELETROFERRO",
+    "66573759000171": "ELETROLESTE",
+    "03317342000128": "JNG"
+  },
+  "por_nome": {}
 }

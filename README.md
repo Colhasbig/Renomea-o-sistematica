@@ -6,13 +6,13 @@ Aplicativo de computador que lê PDFs de **pedido de compra + nota fiscal (DANFE
 ARICANDUVA_NF_913477_PD_4653501.pdf
 ```
 
-Se o PDF não tiver NF, ela fica de fora do nome:
+A marca é só o **nome principal** do fornecedor (ex.: "COMERCIAL ELETRICA ARICANDUVA LTDA" vira `ARICANDUVA`). Se o PDF não tiver NF, ela fica de fora do nome:
 
 ```
 ARICANDUVA_PD_4659701.pdf
 ```
 
-Funciona com PDFs digitais e também com **PDFs escaneados** (CamScanner etc.), usando OCR que roda no próprio computador, sem internet e sem instalar nada além dos pacotes Python.
+Funciona com PDFs digitais e também com **PDFs escaneados**, inclusive páginas escaneadas de lado, (CamScanner etc.), usando OCR que roda no próprio computador, sem internet e sem instalar nada além dos pacotes Python.
 
 ## Como usar
 
@@ -23,7 +23,7 @@ Funciona com PDFs digitais e também com **PDFs escaneados** (CamScanner etc.), 
    - 🟩 verde: pronto
    - 🟨 amarelo: falta algum dado, confira
    - 🟥 vermelho: não dá para renomear
-   - Dê **duplo clique** em Marca, NF ou Pedido para corrigir na mão.
+   - Dê **duplo clique** em Marca, NF, Pedido ou Novo nome para corrigir.
 5. Clique em **Renomear**. Se errar, use **Desfazer**.
 
 Se você marcar *"Salvar cópias renomeadas em outra pasta"*, os originais ficam intactos.
@@ -45,22 +45,29 @@ Dê dois cliques em `gerar_executavel.bat`. O programa fica em `dist\RenomeadorP
 
 | Dado | Onde procura |
 |---|---|
-| **Pedido** | `PEDIDO DE COMPRA NR: 4653501` |
-| **NF** | Na DANFE: `Nº 000.913.477` → `913477`. Se não houver DANFE, procura `NF 913477` nas observações do pedido. |
-| **Marca** | Campo `Cliente :` do pedido (ou o emitente da DANFE), sem palavras genéricas como COMERCIAL, ELETRICA, LTDA... |
+| **Pedido** | `PEDIDO DE COMPRA NR: 4653501` (pedido da FIC) |
+| **NF** | 1º a chave de acesso da DANFE (44 dígitos, conferida pelo dígito verificador, então o número sai exato). 2º o `Nº 000.913.477` do cabeçalho. 3º `NF 913477` nas observações do pedido. Se não achar, a NF fica fora do nome. |
+| **Marca** | 1º o que o programa já aprendeu (pelo CNPJ do fornecedor). 2º o nome principal do campo `Cliente :` do pedido, conferido com o emitente da DANFE. |
 
-### Ajustar o nome das marcas: `marcas.json`
+## O programa aprende com as suas correções
 
-Se a marca sair errada para um fornecedor, cadastre no `marcas.json`:
+Se a marca sair diferente do que você usa (ex.: saiu `JOINING` e vocês chamam de `JNG`):
+
+- dê duplo clique na **Marca** e digite `JNG`, **ou**
+- dê duplo clique no **Novo nome** e digite `JNG_NF_775245_PD_4652501`.
+
+O programa guarda `CNPJ do fornecedor → JNG` no `marcas.json`. Daí em diante, todo PDF desse fornecedor já sai como `JNG`, e os outros PDFs dele que estiverem na lista são corrigidos na hora. O botão **📚 Marcas aprendidas** mostra o que ele já sabe e permite apagar.
+
+Se você digitar no Novo nome algo fora do padrão (ex.: `Pedido Cabomaq sem nota`), o arquivo recebe exatamente esse nome, e nada é aprendido.
+
+O `marcas.json` também pode ser editado à mão:
 
 ```json
 {
-  "ARICANDUVA": "ARICANDUVA",
-  "SAO JOSE MATERIAIS": "SAOJOSE"
+  "por_cnpj": { "03317342000128": "JNG" },
+  "por_nome": { "ARICANDUVA": "ARICANDUVA" }
 }
 ```
-
-À esquerda vai um trecho da razão social; à direita, como a marca deve aparecer no nome do arquivo.
 
 ## Estrutura
 
