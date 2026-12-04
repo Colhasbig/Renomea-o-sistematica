@@ -86,9 +86,14 @@ def test_fantasia_inutil_usa_razao():
     assert leitor.marca_pela_receita(info) == "ARICANDUVA"
 
 
+PEDIDO_JNG = PEDIDO.replace("COMERCIALELETRICAARICANDUVA", "JOININGCOMERCIOELETRO-ELETRICOSLTDA")
+DANFE_JNG = DANFE.replace("COMERCIALELETRICAARICANDUVALTDA", "JOININGCOMERCIOELETRO")
+
+
 def test_extrair_com_consulta(monkeypatch):
     monkeypatch.setattr(cnpj_online, "consultar", lambda cnpj: dict(BRASILAPI, fonte="BrasilAPI"))
-    r = leitor.extrair([DANFE, PEDIDO], Path("x.pdf"), VAZIO, consultar_online=True)
+    r = leitor.extrair([DANFE_JNG, PEDIDO_JNG], Path("x.pdf"), VAZIO, consultar_online=True)
+    assert r.receita_confirmada and not r.aviso
     assert (r.marca, r.fonte_marca) == ("JNG", "receita")
     assert r.receita_razao.startswith("JOINING")
     assert r.novo_nome() == "JNG_NF_914315_PD_4659701.pdf"
@@ -100,6 +105,23 @@ def test_aprendido_ganha_da_receita(monkeypatch):
     r = leitor.extrair([DANFE, PEDIDO], Path("x.pdf"), marcas, consultar_online=True)
     assert (r.marca, r.fonte_marca) == ("MINHAMARCA", "aprendida")
     assert r.receita_fantasia == "JNG"  # mesmo assim mostra o dado oficial
+
+
+def test_receita_que_nao_bate_com_o_pdf_nao_e_usada(monkeypatch):
+    """CNPJ lido errado / consulta trouxe outra empresa: mantém o nome do PDF e avisa."""
+    outra = {"razao_social": "PADARIA PAO QUENTE LTDA", "nome_fantasia": "PAO QUENTE", "fonte": "BrasilAPI"}
+    monkeypatch.setattr(cnpj_online, "consultar", lambda cnpj: outra)
+    r = leitor.extrair([DANFE, PEDIDO], Path("x.pdf"), VAZIO, consultar_online=True)
+    assert (r.marca, r.fonte_marca) == ("ARICANDUVA", "pdf")
+    assert not r.receita_confirmada
+    assert "PADARIA PAO QUENTE" in r.aviso
+
+
+def test_tolera_erro_de_ocr_na_conferencia():
+    assert leitor.aparece_no_texto("ARICANDUVA", "CLIENTECOMERCIALARICANDUUALTDA", 2)
+    assert leitor.aparece_no_texto("ELETROLESTE", "XXLETROLESTECOM", 2)
+    assert not leitor.aparece_no_texto("ARICANDUVA", "CLIENTEPADARIAPAOQUENTE", 2)
+    assert not leitor.aparece_no_texto("JNG", "JOINGCOMERCIO", 0)
 
 
 def test_sem_internet_usa_o_nome_do_pdf(monkeypatch):

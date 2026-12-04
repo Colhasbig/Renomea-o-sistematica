@@ -233,6 +233,8 @@ class App:
                 status, tag = f"❌ {r.erro}", "erro"
             elif r.erro:
                 status, tag = f"⚠ {r.erro}", "revisar"
+            elif r.aviso:
+                status, tag = f"⚠ {r.aviso}", "revisar"
             elif r.nome_manual:
                 status, tag = "✓ Nome digitado", "ok"
             else:
@@ -246,6 +248,8 @@ class App:
             fantasia = ""  # "MATRIZ", "FILIAL"... não ajudam
         fornecedor = f"{fantasia} ({r.receita_razao})" if fantasia and r.receita_razao \
             else (fantasia or r.receita_razao)
+        if fornecedor and not r.receita_confirmada:
+            fornecedor = "⚠ " + fornecedor
         self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido,
                                         fornecedor or "—", novo, status), tags=(tag,))
 
@@ -281,6 +285,7 @@ class App:
         if "feito" in self.tabela.item(linha, "tags"):
             return  # já renomeado: não mexe mais
         marca_antes = r.marca
+        r.aviso = ""  # o usuário mexeu: considera conferido
         if coluna == "novo":
             partes = leitor.interpretar_nome(valor)
             if partes:  # seguiu o padrão MARCA_NF_x_PD_y: separa e aprende
@@ -363,7 +368,7 @@ class App:
                     or "feito" in self.tabela.item(linha, "tags"):
                 continue
             info = cnpj_online.do_cache(r.cnpj) if (self.cfg_online and r.cnpj) else None
-            if info:
+            if info and r.receita_confirmada:
                 r.marca, r.fonte_marca = leitor.marca_pela_receita(info, self.cfg_preferencia), "receita"
                 self._redesenhar(linha)
 
@@ -432,11 +437,26 @@ class App:
             if not self.pasta_destino:
                 return
 
+        com_aviso = [l for l, r in self.resultados.items()
+                     if r.aviso and r.novo_nome() and "feito" not in self.tabela.item(l, "tags")]
+        incluir_avisos = True
+        if com_aviso:
+            resposta = messagebox.askyesnocancel(
+                "Conferir antes",
+                f"{len(com_aviso)} arquivo(s) estão em amarelo: o nome do fornecedor na "
+                "Receita não bate com o que está escrito no PDF.\n\n"
+                "Sim = renomear todos mesmo assim\n"
+                "Não = renomear só os que estão OK (os amarelos ficam para você conferir)\n"
+                "Cancelar = não renomear nada")
+            if resposta is None:
+                return
+            incluir_avisos = resposta
+
         feitos, pulados, falhas = [], 0, []
         for linha, r in self.resultados.items():
             novo_nome = r.novo_nome()
             tag_atual = self.tabela.item(linha, "tags")
-            if not novo_nome or "feito" in tag_atual:
+            if not novo_nome or "feito" in tag_atual or (r.aviso and not incluir_avisos):
                 pulados += 1
                 continue
             pasta = self.pasta_destino if copiar else r.arquivo.parent
@@ -460,7 +480,7 @@ class App:
         total_ok = sum(1 for l in self.resultados if "feito" in self.tabela.item(l, "tags"))
         msg = f"{total_ok} arquivo(s) {'copiado(s)' if copiar else 'renomeado(s)'}."
         if pulados:
-            msg += f"\n{pulados} pulado(s) (já feitos ou sem dados suficientes)."
+            msg += f"\n{pulados} pulado(s) (já feitos, sem dados suficientes ou para conferir)."
         if falhas:
             msg += "\n\nFalhas:\n" + "\n".join(falhas[:10])
         self.lbl_status.config(text=msg.split("\n")[0])

@@ -83,6 +83,8 @@ class Resultado:
     fonte_marca: str = ""      # "aprendida", "receita" ou "pdf"
     receita_razao: str = ""    # razão social oficial (consulta do CNPJ)
     receita_fantasia: str = ""  # nome fantasia oficial (consulta do CNPJ)
+    receita_confirmada: bool = False  # o nome da Receita aparece escrito no PDF?
+    aviso: str = ""            # algo para o usuário conferir antes de renomear
     nome_manual: str = ""      # nome digitado pelo usuário (tem prioridade)
     erro: str = ""
     texto: str = field(default="", repr=False)  # texto lido (útil p/ depurar)
@@ -472,6 +474,47 @@ def marca_pela_receita(info: dict, preferencia: str = "fantasia") -> str:
     return nome_principal(razao)
 
 
+def aparece_no_texto(nome: str, texto: str, max_erros: int) -> bool:
+    """
+    O nome aparece no texto, aceitando até `max_erros` letras erradas, faltando
+    ou sobrando (erros comuns de OCR, ex.: "ARICANDUUA")? Busca aproximada
+    (distância de edição em qualquer trecho do texto).
+    """
+    if not nome:
+        return False
+    if nome in texto or max_erros == 0:
+        return nome in texto
+    anterior = [0] * (len(texto) + 1)  # pode começar em qualquer ponto do texto
+    for i, letra in enumerate(nome, 1):
+        atual = [i] + [0] * len(texto)
+        for j, c in enumerate(texto, 1):
+            atual[j] = min(anterior[j - 1] + (letra != c), anterior[j] + 1, atual[j - 1] + 1)
+        anterior = atual
+    return min(anterior) <= max_erros
+
+
+def receita_confere(info: dict, paginas: list[str]) -> bool:
+    """
+    Trava de segurança: o CNPJ pode ter sido pego errado (ou a consulta pode
+    devolver outra empresa). Só confiamos no nome da Receita se ele também
+    estiver escrito no PDF.
+    """
+    texto = compactar(" ".join(paginas))
+    candidatos = {nome_principal(info.get("razao_social") or "")}
+    fantasia = normalizar(info.get("nome_fantasia") or "").strip()
+    if fantasia and fantasia not in FANTASIAS_INUTEIS:
+        candidatos.add(nome_principal(fantasia))
+    for nome in candidatos:
+        nome = compactar(nome)
+        if len(nome) >= 3 and aparece_no_texto(nome, texto, len(nome) // 5):
+            return True
+    return False
+
+
+def formatar_cnpj(c: str) -> str:
+    return f"{c[:2]}.{c[2:5]}.{c[5:8]}/{c[8:12]}-{c[12:]}" if len(c) == 14 else c
+
+
 def ler_pdf(caminho: str | Path, marcas: dict | None = None,
             consultar_online: bool = False, preferencia: str = "fantasia") -> Resultado:
     caminho = Path(caminho)
@@ -519,9 +562,16 @@ def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None,
                 r.cnpj = cnpj
                 r.receita_razao = info.get("razao_social", "")
                 r.receita_fantasia = info.get("nome_fantasia", "")
-                if not r.marca_aprendida:
-                    oficial = marca_pela_receita(info, preferencia)
-                    if oficial:
+                r.receita_confirmada = receita_confere(info, paginas)
+                oficial = marca_pela_receita(info, preferencia)
+                if r.receita_confirmada:
+                    if not r.marca_aprendida and oficial:
+                        r.marca, r.fonte_marca = oficial, "receita"
+                elif not r.marca_aprendida:
+                    # Não bate com o PDF: mantém o nome lido e pede conferência
+                    r.aviso = (f"Conferir: o CNPJ {formatar_cnpj(cnpj)} é de "
+                               f"\"{r.receita_razao}\", mas esse nome não aparece no PDF")
+                    if not r.marca and oficial:
                         r.marca, r.fonte_marca = oficial, "receita"
                 break
     r.conferir()

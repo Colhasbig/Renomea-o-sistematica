@@ -62,6 +62,7 @@ A coluna **Fornecedor (Receita)** mostra o nome oficial para você conferir.
 - Cada CNPJ é consultado **uma vez só** e fica guardado no computador. Da segunda vez, funciona até sem internet.
 - Sem internet, o programa usa o nome lido no PDF, como antes.
 - O que você ensinou ao programa (correções) sempre tem prioridade sobre a Receita.
+- **Trava de segurança:** o CNPJ pode ser lido de outro lugar do PDF, ou a consulta pode trazer outra empresa. Por isso, o nome da Receita **só é usado se também estiver escrito no PDF**. A comparação tolera pequenos erros de OCR. Se não bater, o programa mantém o nome lido no PDF, pinta a linha de amarelo com o aviso ("o CNPJ X é de Y, mas esse nome não aparece no PDF") e, ao clicar em Renomear, pergunta se renomeia os amarelos ou deixa para você conferir.
 - Para desligar, desmarque **🌐 Consultar o CNPJ do fornecedor na Receita**.
 
 Testar pelo terminal: `python cnpj_online.py 03317342000128`
