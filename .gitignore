@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+build/
+dist/
+*.spec
+
+# PDFs de pedido/NF têm dados da empresa: não suba para o GitHub
+*.pdf
+*.PDF

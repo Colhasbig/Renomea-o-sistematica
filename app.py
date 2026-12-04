@@ -1,0 +1,354 @@
+"""
+app.py - Renomeador de Pedidos (interface gráfica)
+
+Como usar:
+  1. Adicione os PDFs (botão ou arrastando para a janela)
+  2. O programa lê cada PDF e sugere o novo nome: MARCA_NF_xxxx_PD_xxxx.pdf
+     (se não achar a NF, fica MARCA_PD_xxxx.pdf)
+  3. Confira a tabela. Dê duplo clique em Marca, NF ou Pedido para corrigir.
+  4. Clique em "Renomear".
+
+Rodar:  python app.py
+"""
+
+from __future__ import annotations
+
+import queue
+import shutil
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+import leitor
+
+# Arrastar e soltar é opcional: só funciona se o pacote tkinterdnd2 estiver instalado
+try:
+    from tkinterdnd2 import DND_FILES, TkinterDnD
+    TemDnD = True
+except ImportError:
+    TemDnD = False
+
+COLUNAS = ("arquivo", "marca", "nf", "pedido", "novo", "status")
+TITULOS = {"arquivo": "Arquivo atual", "marca": "Marca", "nf": "NF",
+           "pedido": "Pedido", "novo": "Novo nome", "status": "Status"}
+LARGURAS = {"arquivo": 260, "marca": 120, "nf": 80, "pedido": 90,
+            "novo": 300, "status": 190}
+EDITAVEIS = {"marca", "nf", "pedido"}
+
+
+class App:
+    def __init__(self, raiz: tk.Tk):
+        self.raiz = raiz
+        raiz.title("Renomeador de Pedidos")
+        raiz.geometry("1100x560")
+        raiz.minsize(800, 400)
+
+        self.resultados: dict[str, leitor.Resultado] = {}  # id da linha -> dados
+        self.fila: queue.Queue = queue.Queue()               # PDFs esperando leitura
+        self.saida: queue.Queue = queue.Queue()              # resultados prontos
+        self.ultimas_renomeacoes: list[tuple[Path, Path]] = []
+        self.marcas = leitor.carregar_marcas()
+        self.modo = tk.StringVar(value="renomear")
+        self.pasta_destino: Path | None = None
+        self.enfileirados = 0  # quantos PDFs entraram na fila
+        self.lidos = 0         # quantos já foram lidos
+
+        self._montar_tela()
+        threading.Thread(target=self._trabalhador, daemon=True).start()
+        self._conferir_saida()
+
+    # ------------------------------------------------------------------ tela
+    def _montar_tela(self):
+        estilo = ttk.Style()
+        estilo.configure("Treeview", rowheight=24)
+
+        barra = ttk.Frame(self.raiz, padding=(10, 10, 10, 4))
+        barra.pack(fill="x")
+        ttk.Button(barra, text="➕ Adicionar PDFs", command=self.escolher_arquivos).pack(side="left")
+        ttk.Button(barra, text="📁 Adicionar pasta", command=self.escolher_pasta).pack(side="left", padx=6)
+        ttk.Button(barra, text="🗑 Limpar lista", command=self.limpar).pack(side="left")
+        self.btn_desfazer = ttk.Button(barra, text="↩ Desfazer", command=self.desfazer, state="disabled")
+        self.btn_desfazer.pack(side="right")
+        self.btn_renomear = ttk.Button(barra, text="✔ Renomear", command=self.renomear)
+        self.btn_renomear.pack(side="right", padx=6)
+
+        opcoes = ttk.Frame(self.raiz, padding=(10, 0, 10, 4))
+        opcoes.pack(fill="x")
+        ttk.Radiobutton(opcoes, text="Renomear os arquivos originais", value="renomear",
+                        variable=self.modo).pack(side="left")
+        ttk.Radiobutton(opcoes, text="Salvar cópias renomeadas em outra pasta", value="copiar",
+                        variable=self.modo, command=self._escolher_destino).pack(side="left", padx=12)
+        self.lbl_destino = ttk.Label(opcoes, text="", foreground="#555")
+        self.lbl_destino.pack(side="left")
+
+        quadro = ttk.Frame(self.raiz, padding=(10, 0, 10, 0))
+        quadro.pack(fill="both", expand=True)
+        self.tabela = ttk.Treeview(quadro, columns=COLUNAS, show="headings", selectmode="extended")
+        for c in COLUNAS:
+            self.tabela.heading(c, text=TITULOS[c])
+            self.tabela.column(c, width=LARGURAS[c], anchor="w")
+        rolagem = ttk.Scrollbar(quadro, orient="vertical", command=self.tabela.yview)
+        self.tabela.configure(yscrollcommand=rolagem.set)
+        self.tabela.pack(side="left", fill="both", expand=True)
+        rolagem.pack(side="right", fill="y")
+
+        self.tabela.tag_configure("ok", background="#e8f6ec")
+        self.tabela.tag_configure("revisar", background="#fff6d6")
+        self.tabela.tag_configure("erro", background="#fde4e4")
+        self.tabela.tag_configure("feito", background="#dfe9fb")
+        self.tabela.bind("<Double-1>", self._editar_celula)
+        self.tabela.bind("<Delete>", lambda e: self.remover_selecionados())
+
+        rodape = ttk.Frame(self.raiz, padding=10)
+        rodape.pack(fill="x")
+        self.progresso = ttk.Progressbar(rodape, mode="determinate", length=220)
+        self.progresso.pack(side="right")
+        dica = "Arraste PDFs para a janela ou use os botões. Duplo clique em Marca/NF/Pedido para corrigir."
+        if not TemDnD:
+            dica = "Use os botões para adicionar PDFs. Duplo clique em Marca/NF/Pedido para corrigir."
+        self.lbl_status = ttk.Label(rodape, text=dica)
+        self.lbl_status.pack(side="left")
+
+        if TemDnD:
+            self.raiz.drop_target_register(DND_FILES)
+            self.raiz.dnd_bind("<<Drop>>", self._soltar_arquivos)
+
+    # --------------------------------------------------------- adicionar PDFs
+    def escolher_arquivos(self):
+        caminhos = filedialog.askopenfilenames(title="Escolha os PDFs",
+                                               filetypes=[("PDF", "*.pdf"), ("Todos", "*.*")])
+        self.adicionar(caminhos)
+
+    def escolher_pasta(self):
+        pasta = filedialog.askdirectory(title="Escolha a pasta com os PDFs")
+        if pasta:
+            self.adicionar(sorted(Path(pasta).glob("*.pdf")) + sorted(Path(pasta).glob("*.PDF")))
+
+    def _soltar_arquivos(self, evento):
+        caminhos = []
+        for item in self.raiz.tk.splitlist(evento.data):
+            p = Path(item)
+            if p.is_dir():
+                caminhos += sorted(p.glob("*.pdf")) + sorted(p.glob("*.PDF"))
+            else:
+                caminhos.append(p)
+        self.adicionar(caminhos)
+
+    def adicionar(self, caminhos):
+        ja_na_lista = {str(r.arquivo) for r in self.resultados.values()}
+        novos = 0
+        for c in caminhos:
+            p = Path(c)
+            if p.suffix.lower() != ".pdf" or str(p) in ja_na_lista:
+                continue
+            ja_na_lista.add(str(p))
+            linha = self.tabela.insert("", "end", values=(p.name, "", "", "", "", "⏳ Na fila..."))
+            self.resultados[linha] = leitor.Resultado(arquivo=p)
+            self.fila.put(linha)
+            novos += 1
+        if novos:
+            if self.lidos >= self.enfileirados:  # nova leva: zera a barra
+                self.lidos = self.enfileirados = 0
+            self.enfileirados += novos
+            self.progresso.config(maximum=self.enfileirados, value=self.lidos)
+
+    # ------------------------------------------------- leitura em 2º plano
+    def _trabalhador(self):
+        """
+        Roda numa thread separada para a janela não travar durante o OCR.
+        Importante: esta thread NUNCA mexe na janela. Ela só coloca mensagens
+        em self.saida, e a janela confere essa fila a cada 150 ms (_conferir_saida).
+        """
+        while True:
+            linha = self.fila.get()
+            atual = self.resultados.get(linha)
+            if atual is None:  # linha removida antes de ser lida
+                self.saida.put(("fim", linha, None))
+                continue
+            self.saida.put(("lendo", linha, None))
+            resultado = leitor.ler_pdf(atual.arquivo, self.marcas)
+            self.saida.put(("fim", linha, resultado))
+
+    def _conferir_saida(self):
+        try:
+            while True:
+                tipo, linha, resultado = self.saida.get_nowait()
+                if tipo == "lendo":
+                    self._atualizar_status(linha, "🔎 Lendo...")
+                else:
+                    self._receber_resultado(linha, resultado)
+        except queue.Empty:
+            pass
+        self.raiz.after(150, self._conferir_saida)
+
+    def _atualizar_status(self, linha, texto):
+        if self.tabela.exists(linha):
+            self.tabela.set(linha, "status", texto)
+
+    def _receber_resultado(self, linha, resultado: leitor.Resultado | None):
+        self.lidos += 1
+        self.progresso["value"] = self.lidos
+        if resultado is None or not self.tabela.exists(linha):
+            return
+        self.resultados[linha] = resultado
+        self._redesenhar(linha)
+        restantes = self.fila.qsize()
+        self.lbl_status.config(text=f"Lendo... faltam {restantes}" if restantes else
+                               "Leitura concluída. Confira a tabela e clique em Renomear.")
+
+    def _redesenhar(self, linha, status: str | None = None, tag: str | None = None):
+        r = self.resultados[linha]
+        novo = r.novo_nome()
+        if status is None:
+            if r.erro and not novo:
+                status, tag = f"❌ {r.erro}", "erro"
+            elif r.erro:
+                status, tag = f"⚠ {r.erro}", "revisar"
+            elif not r.nf:
+                status, tag = "✓ Pronto (sem NF)", "ok"
+            else:
+                status, tag = "✓ Pronto", "ok"
+        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido, novo, status),
+                         tags=(tag,))
+
+    # ----------------------------------------------------- edição manual
+    def _editar_celula(self, evento):
+        linha = self.tabela.identify_row(evento.y)
+        coluna = self.tabela.identify_column(evento.x)
+        if not linha or not coluna:
+            return
+        nome_coluna = COLUNAS[int(coluna[1:]) - 1]
+        if nome_coluna not in EDITAVEIS:
+            return
+        x, y, larg, alt = self.tabela.bbox(linha, coluna)
+        caixa = ttk.Entry(self.tabela)
+        caixa.insert(0, self.tabela.set(linha, nome_coluna))
+        caixa.select_range(0, "end")
+        caixa.place(x=x, y=y, width=larg, height=alt)
+        caixa.focus()
+
+        def salvar(_=None):
+            valor = caixa.get().strip()
+            caixa.destroy()
+            r = self.resultados[linha]
+            if nome_coluna == "marca":
+                r.marca = leitor.limpar_para_nome(valor)
+            else:
+                valor = "".join(ch for ch in valor if ch.isdigit())
+                setattr(r, nome_coluna, valor)
+            faltando = [n for n, v in (("marca", r.marca), ("pedido", r.pedido)) if not v]
+            r.erro = ("Não encontrado: " + ", ".join(faltando)) if faltando else ""
+            self._redesenhar(linha)
+
+        caixa.bind("<Return>", salvar)
+        caixa.bind("<FocusOut>", salvar)
+        caixa.bind("<Escape>", lambda e: caixa.destroy())
+
+    # ---------------------------------------------------------- renomear
+    def _escolher_destino(self):
+        pasta = filedialog.askdirectory(title="Onde salvar as cópias renomeadas?")
+        if pasta:
+            self.pasta_destino = Path(pasta)
+            self.lbl_destino.config(text=f"→ {pasta}")
+        else:
+            self.modo.set("renomear")
+
+    @staticmethod
+    def _caminho_livre(destino: Path, origem: Path) -> Path:
+        """Se já existe um arquivo com esse nome, acrescenta (2), (3)..."""
+        if not destino.exists() or destino.resolve() == origem.resolve():
+            return destino
+        n = 2
+        while True:
+            candidato = destino.with_name(f"{destino.stem} ({n}){destino.suffix}")
+            if not candidato.exists():
+                return candidato
+            n += 1
+
+    def renomear(self):
+        if self.lidos < self.enfileirados:
+            messagebox.showinfo("Aguarde", "Ainda há PDFs sendo lidos.")
+            return
+        copiar = self.modo.get() == "copiar"
+        if copiar and not self.pasta_destino:
+            self._escolher_destino()
+            if not self.pasta_destino:
+                return
+
+        feitos, pulados, falhas = [], 0, []
+        for linha, r in self.resultados.items():
+            novo_nome = r.novo_nome()
+            tag_atual = self.tabela.item(linha, "tags")
+            if not novo_nome or "feito" in tag_atual:
+                pulados += 1
+                continue
+            pasta = self.pasta_destino if copiar else r.arquivo.parent
+            destino = self._caminho_livre(pasta / novo_nome, r.arquivo)
+            try:
+                if copiar:
+                    shutil.copy2(r.arquivo, destino)
+                else:
+                    r.arquivo.rename(destino)
+                    feitos.append((destino, r.arquivo))  # (novo, antigo) para desfazer
+                    r.arquivo = destino
+                self._redesenhar(linha, status="✔ Renomeado" if not copiar else "✔ Copiado",
+                                 tag="feito")
+                self.tabela.set(linha, "novo", destino.name)
+            except OSError as e:
+                falhas.append(f"{r.arquivo.name}: {e}")
+                self._redesenhar(linha, status=f"❌ {e.strerror or e}", tag="erro")
+
+        self.ultimas_renomeacoes = feitos
+        self.btn_desfazer.config(state="normal" if feitos else "disabled")
+        total_ok = sum(1 for l in self.resultados if "feito" in self.tabela.item(l, "tags"))
+        msg = f"{total_ok} arquivo(s) {'copiado(s)' if copiar else 'renomeado(s)'}."
+        if pulados:
+            msg += f"\n{pulados} pulado(s) (já feitos ou sem dados suficientes)."
+        if falhas:
+            msg += "\n\nFalhas:\n" + "\n".join(falhas[:10])
+        self.lbl_status.config(text=msg.split("\n")[0])
+        messagebox.showinfo("Pronto", msg)
+
+    def desfazer(self):
+        erros = []
+        for novo, antigo in reversed(self.ultimas_renomeacoes):
+            try:
+                novo.rename(antigo)
+                for linha, r in self.resultados.items():
+                    if r.arquivo == novo:
+                        r.arquivo = antigo
+                        self._redesenhar(linha)
+            except OSError as e:
+                erros.append(f"{novo.name}: {e}")
+        self.ultimas_renomeacoes = []
+        self.btn_desfazer.config(state="disabled")
+        if erros:
+            messagebox.showwarning("Desfazer", "Alguns não voltaram:\n" + "\n".join(erros))
+        else:
+            self.lbl_status.config(text="Renomeação desfeita: os arquivos voltaram ao nome original.")
+
+    # ------------------------------------------------------------ outros
+    def remover_selecionados(self):
+        for linha in self.tabela.selection():
+            self.tabela.delete(linha)
+            self.resultados.pop(linha, None)
+
+    def limpar(self):
+        for linha in self.tabela.get_children():
+            self.tabela.delete(linha)
+        self.resultados.clear()
+        self.ultimas_renomeacoes = []
+        self.btn_desfazer.config(state="disabled")
+        self.lidos = self.enfileirados = 0
+        self.progresso.config(value=0, maximum=1)
+
+
+def main():
+    raiz = TkinterDnD.Tk() if TemDnD else tk.Tk()
+    App(raiz)
+    raiz.mainloop()
+
+
+if __name__ == "__main__":
+    main()
