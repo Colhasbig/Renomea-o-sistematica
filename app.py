@@ -22,6 +22,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import cnpj_online
 import leitor
 
 # Arrastar e soltar é opcional: só funciona se o pacote tkinterdnd2 estiver instalado
@@ -31,11 +32,13 @@ try:
 except ImportError:
     TemDnD = False
 
-COLUNAS = ("arquivo", "marca", "nf", "pedido", "novo", "status")
-TITULOS = {"arquivo": "Arquivo atual", "marca": "Marca", "nf": "NF",
-           "pedido": "Pedido", "novo": "Novo nome", "status": "Status"}
-LARGURAS = {"arquivo": 260, "marca": 120, "nf": 80, "pedido": 90,
-            "novo": 300, "status": 190}
+COLUNAS = ("arquivo", "marca", "nf", "pedido", "fornecedor", "novo", "status")
+TITULOS = {"arquivo": "Arquivo atual", "marca": "Marca", "nf": "NF", "pedido": "Pedido",
+           "fornecedor": "Fornecedor (Receita)", "novo": "Novo nome", "status": "Status"}
+LARGURAS = {"arquivo": 210, "marca": 110, "nf": 75, "pedido": 80,
+            "fornecedor": 230, "novo": 280, "status": 190}
+ARQUIVO_CONFIG = cnpj_online.PASTA_DADOS / "config.json"
+PREFERENCIAS = {"Nome fantasia": "fantasia", "Razão social": "razao"}
 EDITAVEIS = {"marca", "nf", "pedido", "novo"}
 
 
@@ -43,7 +46,7 @@ class App:
     def __init__(self, raiz: tk.Tk):
         self.raiz = raiz
         raiz.title("Renomeador de Pedidos")
-        raiz.geometry("1100x560")
+        raiz.geometry("1220x580")
         raiz.minsize(800, 400)
 
         self.resultados: dict[str, leitor.Resultado] = {}  # id da linha -> dados
@@ -55,6 +58,14 @@ class App:
         self.pasta_destino: Path | None = None
         self.enfileirados = 0  # quantos PDFs entraram na fila
         self.lidos = 0         # quantos já foram lidos
+
+        # Configurações (lidas pela thread de leitura como valores simples)
+        config = self._ler_config()
+        self.cfg_online = bool(config.get("consultar_online", True))
+        self.cfg_preferencia = config.get("preferencia", "fantasia")
+        self.var_online = tk.BooleanVar(value=self.cfg_online)
+        self.var_pref = tk.StringVar(value=next(
+            (k for k, v in PREFERENCIAS.items() if v == self.cfg_preferencia), "Nome fantasia"))
 
         self._montar_tela()
         threading.Thread(target=self._trabalhador, daemon=True).start()
@@ -84,6 +95,16 @@ class App:
                         variable=self.modo, command=self._escolher_destino).pack(side="left", padx=12)
         self.lbl_destino = ttk.Label(opcoes, text="", foreground="#555")
         self.lbl_destino.pack(side="left")
+
+        receita = ttk.Frame(self.raiz, padding=(10, 0, 10, 6))
+        receita.pack(fill="x")
+        ttk.Checkbutton(receita, text="🌐 Consultar o CNPJ do fornecedor na Receita (precisa de internet)",
+                        variable=self.var_online, command=self._mudou_config).pack(side="left")
+        ttk.Label(receita, text="   Marca pela Receita:").pack(side="left")
+        escolha = ttk.Combobox(receita, textvariable=self.var_pref, values=list(PREFERENCIAS),
+                               state="readonly", width=14)
+        escolha.pack(side="left", padx=4)
+        escolha.bind("<<ComboboxSelected>>", lambda e: self._mudou_config())
 
         quadro = ttk.Frame(self.raiz, padding=(10, 0, 10, 0))
         quadro.pack(fill="both", expand=True)
@@ -171,7 +192,9 @@ class App:
                 self.saida.put(("fim", linha, None))
                 continue
             self.saida.put(("lendo", linha, None))
-            resultado = leitor.ler_pdf(atual.arquivo, self.marcas)
+            resultado = leitor.ler_pdf(atual.arquivo, self.marcas,
+                                       consultar_online=self.cfg_online,
+                                       preferencia=self.cfg_preferencia)
             self.saida.put(("fim", linha, resultado))
 
     def _conferir_saida(self):
@@ -214,10 +237,17 @@ class App:
                 status, tag = "✓ Nome digitado", "ok"
             else:
                 status = "✓ Pronto" + (" (sem NF)" if not r.nf else "")
-                status += " · marca aprendida" if r.marca_aprendida else ""
+                status += {"aprendida": " · marca aprendida", "receita": " · Receita"}.get(r.fonte_marca, "")
+                if r.fonte_marca == "pdf" and self.cfg_online and r.cnpj:
+                    status += " · sem consulta (internet?)"
                 tag = "ok"
-        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido, novo, status),
-                         tags=(tag,))
+        fantasia = r.receita_fantasia
+        if leitor.normalizar(fantasia).strip() in leitor.FANTASIAS_INUTEIS:
+            fantasia = ""  # "MATRIZ", "FILIAL"... não ajudam
+        fornecedor = f"{fantasia} ({r.receita_razao})" if fantasia and r.receita_razao \
+            else (fantasia or r.receita_razao)
+        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido,
+                                        fornecedor or "—", novo, status), tags=(tag,))
 
     # ----------------------------------------------------- edição manual
     def _editar_celula(self, evento):
@@ -298,7 +328,7 @@ class App:
         if not cnpj:
             return
         linhas = [l for l, r in self.resultados.items()
-                  if cnpj in (r.cnpjs or [r.cnpj]) and r.marca and not r.marca_aprendida and not r.nome_manual
+                  if cnpj in (r.cnpjs or [r.cnpj]) and r.marca and r.fonte_marca == "pdf" and not r.nome_manual
                   and "feito" not in self.tabela.item(l, "tags")]
         if len(linhas) < 2:
             return
@@ -308,6 +338,34 @@ class App:
             if r.marca != menor and r.marca.startswith(menor):
                 r.marca = menor
                 self._redesenhar(l)
+
+    # ------------------------------------------------------ configurações
+    def _ler_config(self) -> dict:
+        try:
+            import json
+            return json.loads(ARQUIVO_CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def _mudou_config(self):
+        import json
+        self.cfg_online = self.var_online.get()
+        self.cfg_preferencia = PREFERENCIAS.get(self.var_pref.get(), "fantasia")
+        try:
+            ARQUIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            ARQUIVO_CONFIG.write_text(json.dumps({"consultar_online": self.cfg_online,
+                                                  "preferencia": self.cfg_preferencia}), encoding="utf-8")
+        except OSError:
+            pass
+        # Reaplica nos PDFs já lidos usando o que já foi consultado (sem nova consulta)
+        for linha, r in self.resultados.items():
+            if r.fonte_marca not in ("receita", "pdf") or r.nome_manual \
+                    or "feito" in self.tabela.item(linha, "tags"):
+                continue
+            info = cnpj_online.do_cache(r.cnpj) if (self.cfg_online and r.cnpj) else None
+            if info:
+                r.marca, r.fonte_marca = leitor.marca_pela_receita(info, self.cfg_preferencia), "receita"
+                self._redesenhar(linha)
 
     def abrir_marcas(self):
         """Janela para ver e apagar o que o programa aprendeu."""

@@ -17,8 +17,14 @@ jobs:
       - name: Instalar dependências
         run: python -m pip install -r requirements.txt pyinstaller pytest
 
-      - name: Testar a leitura (inclui OCR)
-        run: python -m pytest -q tests
+      - name: Testar a leitura (inclui OCR e consulta real de CNPJ)
+        env:
+          RODAR_TESTES_ONLINE: "1"
+        run: python -m pytest -q -rs tests
+
+      - name: Consultar fornecedores conhecidos na Receita
+        continue-on-error: true
+        run: python cnpj_online.py 00478805000145 19160793000134 66573759000171 03317342000128 51687713000106 17186232000189 57762064000147 03838744000178
 
       - name: Gerar RenomeadorPedidos.exe
         run: >

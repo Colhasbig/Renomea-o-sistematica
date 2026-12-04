@@ -91,6 +91,7 @@ def test_sem_nf():
     ("ELETROLESTECOMIMPMATSELETRLTDA", "ELETROLESTE"),
     ("DISTRIBUIDORA DE MATERIAIS ELETRICOS SAO JOSE LTDA", "SAO_JOSE"),
     ("COMPEL MATERIAIS ELETRICOS LTDA", "COMPEL"),
+    ("ELETRO BUSCARIOLI LTDA", "BUSCARIOLI"),
 ])
 def test_nome_principal(razao, esperado):
     assert leitor.nome_principal(razao) == esperado

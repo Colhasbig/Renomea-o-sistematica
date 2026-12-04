@@ -47,7 +47,24 @@ Dê dois cliques em `gerar_executavel.bat`. O programa fica em `dist\RenomeadorP
 |---|---|
 | **Pedido** | `PEDIDO DE COMPRA NR: 4653501` (pedido da FIC) |
 | **NF** | 1º a chave de acesso da DANFE (44 dígitos, conferida pelo dígito verificador, então o número sai exato). 2º o `Nº 000.913.477` do cabeçalho. 3º `NF 913477` nas observações do pedido. Se não achar, a NF fica fora do nome. |
-| **Marca** | 1º o que o programa já aprendeu (pelo CNPJ do fornecedor). 2º o nome principal do campo `Cliente :` do pedido, conferido com o emitente da DANFE. |
+| **Marca** | 1º o que o programa já aprendeu (pelo CNPJ do fornecedor). 2º o nome oficial na Receita, consultando o CNPJ. 3º sem internet: o nome principal do campo `Cliente :` do pedido, conferido com o emitente da DANFE. |
+
+## Consulta do CNPJ na Receita (nome sem erro)
+
+O programa lê o CNPJ do fornecedor no PDF. Esse número é conferido pelo dígito verificador, então não sai errado. Com ele, o programa consulta a base pública da Receita Federal pela internet e usa o **nome oficial** da empresa, sem depender do OCR:
+
+- **Nome fantasia** (padrão): ex. `JNG`. Se a empresa não tiver nome fantasia, ou se ele for só "MATRIZ"/"FILIAL", usa a razão social.
+- **Razão social**: ex. "JOINING COMERCIO ELETRO-ELETRICOS LTDA" vira `JOINING`.
+
+A coluna **Fornecedor (Receita)** mostra o nome oficial para você conferir.
+
+- A consulta é gratuita e não precisa de cadastro. Ela usa a BrasilAPI, com CNPJ.ws e ReceitaWS de reserva.
+- Cada CNPJ é consultado **uma vez só** e fica guardado no computador. Da segunda vez, funciona até sem internet.
+- Sem internet, o programa usa o nome lido no PDF, como antes.
+- O que você ensinou ao programa (correções) sempre tem prioridade sobre a Receita.
+- Para desligar, desmarque **🌐 Consultar o CNPJ do fornecedor na Receita**.
+
+Testar pelo terminal: `python cnpj_online.py 03317342000128`
 
 ## O programa aprende com as suas correções
 
@@ -74,6 +91,7 @@ O `marcas.json` também pode ser editado à mão:
 ```
 app.py                 interface (tkinter)
 leitor.py              leitura do PDF, OCR e extração dos dados
+cnpj_online.py         consulta do CNPJ na Receita (com cache)
 marcas.json            apelidos de marcas (editável)
 tests/test_leitor.py   testes da extração
 gerar_executavel.bat   gera o .exe com PyInstaller

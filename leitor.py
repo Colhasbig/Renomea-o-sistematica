@@ -12,8 +12,10 @@ Onde cada dado é procurado (em ordem de confiança):
          3) "NF 913477" nas observações do pedido
   PEDIDO "PEDIDO DE COMPRA NR: 4653501" (pedido da FIC)
   MARCA  1) o que o usuário já ensinou (marcas.json), pelo CNPJ ou pelo nome
-         2) nome principal do fornecedor, tirado do campo "Cliente" do pedido
-            e conferido com o emitente da DANFE
+         2) nome fantasia / razão social da Receita Federal, consultando o CNPJ
+            na internet (cnpj_online.py) -> nome exato, sem erro de OCR
+         3) sem internet: nome principal do fornecedor, tirado do campo
+            "Cliente" do pedido e conferido com o emitente da DANFE
 
 Teste pelo terminal:
     python leitor.py "C:/caminho/da/pasta/com/pdfs"
@@ -51,7 +53,7 @@ CNPJ_FIC = "26674783"  # raiz do CNPJ da FIC: nunca é o fornecedor
 # Palavras genéricas da razão social que NÃO são a marca.
 PALAVRAS_GENERICAS = {
     "COMERCIAL", "COMERCIO", "COM", "ELETRICA", "ELETRICAS", "ELETRICO",
-    "ELETRICOS", "ELETR", "MATERIAIS", "MATERIAL", "MAT", "MATS",
+    "ELETRICOS", "ELETR", "ELETRO", "MATERIAIS", "MATERIAL", "MAT", "MATS",
     "DISTRIBUIDORA", "DISTRIBUIDOR", "DISTRIBUICAO", "DIST", "INDUSTRIA",
     "IND", "LTDA", "EIRELI", "EPP", "ME", "SA", "CIA", "E", "DE", "DO", "DA",
     "DOS", "DAS", "CONSTRUCAO", "CONSTRUCOES", "HIDRAULICA", "HIDRAULICOS",
@@ -78,6 +80,9 @@ class Resultado:
     cnpjs: list = field(default_factory=list)  # todos os CNPJs do fornecedor achados
     razao: str = ""            # razão social como foi lida
     marca_aprendida: bool = False
+    fonte_marca: str = ""      # "aprendida", "receita" ou "pdf"
+    receita_razao: str = ""    # razão social oficial (consulta do CNPJ)
+    receita_fantasia: str = ""  # nome fantasia oficial (consulta do CNPJ)
     nome_manual: str = ""      # nome digitado pelo usuário (tem prioridade)
     erro: str = ""
     texto: str = field(default="", repr=False)  # texto lido (útil p/ depurar)
@@ -446,7 +451,29 @@ def achar_marca(paginas: list[str], marcas: dict | None = None, cnpjs: list[str]
     return "", False
 
 
-def ler_pdf(caminho: str | Path, marcas: dict | None = None) -> Resultado:
+# Nomes fantasia que não servem como marca (são de filial/sede, não da empresa)
+FANTASIAS_INUTEIS = {"MATRIZ", "FILIAL", "SEDE", "DIRECAO GERAL", "LOJA", "ESCRITORIO",
+                     "DEPOSITO", "CENTRO DE DISTRIBUICAO", "CD", "NAO INFORMADO"}
+
+
+def marca_pela_receita(info: dict, preferencia: str = "fantasia") -> str:
+    """
+    Escolhe a marca a partir dos dados oficiais do CNPJ.
+    preferencia="fantasia": usa o nome fantasia (ex.: "JNG"), e a razão social
+    se não houver um nome fantasia útil. preferencia="razao": usa sempre a razão social.
+    """
+    fantasia = normalizar(info.get("nome_fantasia") or "").strip()
+    razao = normalizar(info.get("razao_social") or "")
+    if preferencia == "fantasia" and fantasia and fantasia not in FANTASIAS_INUTEIS \
+            and len(re.sub(r"[^A-Z]", "", fantasia)) >= 2:
+        principal = nome_principal(fantasia)
+        if principal:
+            return principal
+    return nome_principal(razao)
+
+
+def ler_pdf(caminho: str | Path, marcas: dict | None = None,
+            consultar_online: bool = False, preferencia: str = "fantasia") -> Resultado:
     caminho = Path(caminho)
     r = Resultado(arquivo=caminho)
     try:
@@ -454,10 +481,11 @@ def ler_pdf(caminho: str | Path, marcas: dict | None = None) -> Resultado:
     except Exception as e:  # PDF corrompido, protegido por senha, etc.
         r.erro = f"Não foi possível abrir: {e}"
         return r
-    return extrair(paginas, caminho, marcas)
+    return extrair(paginas, caminho, marcas, consultar_online, preferencia)
 
 
-def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None) -> Resultado:
+def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None,
+            consultar_online: bool = False, preferencia: str = "fantasia") -> Resultado:
     """Extrai os dados do texto já lido (separado para facilitar os testes)."""
     r = Resultado(arquivo=Path(caminho))
     r.texto = "\n\n----- página -----\n\n".join(paginas)
@@ -480,6 +508,22 @@ def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None) -> Re
     r.cnpj = cnpjs[0] if cnpjs else ""
     r.razao = achar_razao_social(paginas)
     r.marca, r.marca_aprendida = achar_marca(paginas, marcas, cnpjs)
+    r.fonte_marca = "aprendida" if r.marca_aprendida else "pdf"
+
+    # Consulta o CNPJ na Receita: nome oficial, sem erro de OCR
+    if consultar_online and cnpjs:
+        import cnpj_online
+        for cnpj in cnpjs:
+            info = cnpj_online.consultar(cnpj)
+            if info:
+                r.cnpj = cnpj
+                r.receita_razao = info.get("razao_social", "")
+                r.receita_fantasia = info.get("nome_fantasia", "")
+                if not r.marca_aprendida:
+                    oficial = marca_pela_receita(info, preferencia)
+                    if oficial:
+                        r.marca, r.fonte_marca = oficial, "receita"
+                break
     r.conferir()
     return r
 
@@ -527,8 +571,9 @@ def aprender(resultado: Resultado, marca: str, marcas: dict) -> str:
         return ""
     for cnpj in resultado.cnpjs or ([resultado.cnpj] if resultado.cnpj else []):
         marcas["por_cnpj"][cnpj] = marca
-    if resultado.razao and len(compactar(resultado.razao)) >= 4:
-        marcas["por_nome"][compactar(resultado.razao)] = marca
+    for razao in (resultado.receita_razao, resultado.razao):
+        if razao and len(compactar(razao)) >= 4:
+            marcas["por_nome"][compactar(razao)] = marca
 
     return salvar_marcas(marcas)
 
@@ -557,11 +602,14 @@ def aplicar_aprendizado(resultado: Resultado, marcas: dict) -> bool:
     """Reaplica o que foi aprendido num resultado já lido. True se mudou a marca."""
     cnpjs = resultado.cnpjs or ([resultado.cnpj] if resultado.cnpj else [])
     marca = next((marcas["por_cnpj"][c] for c in cnpjs if c in marcas["por_cnpj"]), None)
-    if not marca and resultado.razao:
-        compacto = compactar(resultado.razao)
+    for razao in (resultado.receita_razao, resultado.razao):
+        if marca or not razao:
+            continue
+        compacto = compactar(razao)
         marca = next((m for t, m in marcas["por_nome"].items() if t and t in compacto), None)
     if marca and marca != resultado.marca:
         resultado.marca, resultado.marca_aprendida = marca, True
+        resultado.fonte_marca = "aprendida"
         resultado.conferir()
         return True
     return False
