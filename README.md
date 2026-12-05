@@ -87,6 +87,15 @@ O `marcas.json` também pode ser editado à mão:
 }
 ```
 
+## Trocar a logo do aplicativo
+
+O cabeçalho do programa mostra a logo da FIC (`assets/marca_fic.jpg`). O ícone da janela e do `.exe` também usa essa logo, até existir uma logo própria do aplicativo:
+
+1. Salve a logo nova como **`assets/icone_app.png`**, de preferência quadrada (1024×1024) e com fundo branco ou transparente.
+2. Envie para o GitHub. O build roda `ferramentas/gerar_icones.py`, que tira o fundo, gera o `icone.ico` e coloca a logo no `.exe` novo.
+
+Para gerar localmente: `pip install pillow` e `python ferramentas/gerar_icones.py`.
+
 ## Estrutura
 
 ```
@@ -96,6 +105,8 @@ cnpj_online.py         consulta do CNPJ na Receita (com cache)
 marcas.json            apelidos de marcas (editável)
 tests/test_leitor.py   testes da extração
 gerar_executavel.bat   gera o .exe com PyInstaller
+assets/                logos, ícone e desenhos da interface
+ferramentas/           gerar_icones.py (prepara as imagens a partir das logos)
 ```
 
 Testar a extração pelo terminal, sem abrir a janela:
