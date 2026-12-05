@@ -18,7 +18,14 @@ ASSETS = Path(__file__).resolve().parents[1] / "assets"
 
 def sem_fundo(caminho: Path) -> Image.Image:
     """Tira o fundo branco/claro que encosta nas bordas e corta as sobras."""
-    img = Image.open(caminho).convert("RGB")
+    original = Image.open(caminho)
+    if "A" in original.getbands():
+        # Já tem transparência (às vezes parcial até dentro do desenho): põe sobre
+        # branco, que é o fundo em que a logo foi pensada, e recorta de novo abaixo.
+        branco = Image.new("RGBA", original.size, (255, 255, 255, 255))
+        img = Image.alpha_composite(branco, original.convert("RGBA")).convert("RGB")
+    else:
+        img = original.convert("RGB")
     marcador = (255, 0, 255)
     copia = img.copy()
     for canto in [(0, 0), (img.width - 1, 0), (0, img.height - 1), (img.width - 1, img.height - 1)]:
