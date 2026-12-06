@@ -23,8 +23,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, font as tkfont, messagebox, ttk
 
+import acesso
 import cnpj_online
 import leitor
+from telas_acesso import JanelaUsuarios, PainelLogin
 
 # Arrastar e soltar é opcional: só funciona se o pacote tkinterdnd2 estiver instalado
 try:
@@ -70,6 +72,10 @@ SITUACAO = {
 class App:
     def __init__(self, raiz: tk.Tk):
         self.raiz = raiz
+        self.cor = COR
+        self.sessao: acesso.Sessao | None = None  # quem está logado
+        self.janela_usuarios = None
+        self._presenca_agendada = None
         raiz.title("Renomeador de Pedidos")
         raiz.geometry("1260x680")
         raiz.minsize(900, 480)
@@ -91,10 +97,14 @@ class App:
         self.var_online = tk.BooleanVar(value=self.cfg_online)
         self.var_pref = tk.StringVar(value=next(
             (k for k, v in PREFERENCIAS.items() if v == self.cfg_preferencia), "Nome fantasia"))
+        self.ultimo_usuario = config.get("ultimo_usuario", "")
 
         self._montar_tela()
         threading.Thread(target=self._trabalhador, daemon=True).start()
         self._conferir_saida()
+        raiz.protocol("WM_DELETE_WINDOW", self.fechar)
+        self.login = PainelLogin(self)
+        self.iniciar_acesso()
 
     # ------------------------------------------------------------------ tela
     def _img(self, nome: str) -> tk.PhotoImage:
@@ -143,13 +153,35 @@ class App:
                     padding=(12, 6), borderwidth=1, lightcolor=COR["branco"], darkcolor=COR["borda"])
         e.map("TButton", background=[("disabled", COR["nevoa"]), ("active", "#F7F7F8")],
               foreground=[("disabled", "#A3A8B0")], bordercolor=[("active", COR["vinho"])])
+        e.configure("PrimarioPequeno.TButton", background=COR["vermelho"], foreground=COR["branco"],
+                    font=self._fonte(10, "bold"), padding=(14, 6), borderwidth=0,
+                    lightcolor=COR["vermelho"], darkcolor=COR["vermelho"])
+        e.map("PrimarioPequeno.TButton",
+              background=[("disabled", "#F1B1B4"), ("pressed", COR["vinho_escuro"]), ("active", COR["vinho"])],
+              lightcolor=[("active", COR["vinho"])], darkcolor=[("active", COR["vinho"])])
+        e.configure("TEntry", fieldbackground=COR["branco"], bordercolor=COR["borda"],
+                    lightcolor=COR["borda"], darkcolor=COR["borda"], padding=6)
+        e.map("TEntry", bordercolor=[("focus", COR["vermelho"])], lightcolor=[("focus", COR["vermelho"])],
+              darkcolor=[("focus", COR["vermelho"])])
+        e.configure("Fic.TNotebook", background=COR["nevoa"], borderwidth=0, tabmargins=0)
+        e.configure("Fic.TNotebook.Tab", background=COR["nevoa"], foreground=COR["ardosia"],
+                    padding=(14, 7), borderwidth=0, font=self._fonte(10))
+        e.map("Fic.TNotebook.Tab", background=[("selected", COR["branco"])],
+              foreground=[("selected", COR["grafite"])], lightcolor=[("selected", COR["vermelho"])],
+              bordercolor=[("selected", COR["borda"])])
+        e.configure("Usuario.TLabel", foreground=COR["ardosia"])
         e.configure("Link.TButton", background=COR["branco"], foreground=COR["vinho"],
                     borderwidth=0, padding=(8, 4), lightcolor=COR["branco"], darkcolor=COR["branco"])
         e.map("Link.TButton", background=[("active", COR["selecao"])])
+        e.configure("LinkNevoa.TButton", background=COR["nevoa"], foreground=COR["vinho"],
+                    borderwidth=0, padding=(6, 4), lightcolor=COR["nevoa"], darkcolor=COR["nevoa"])
+        e.map("LinkNevoa.TButton", background=[("active", COR["selecao"])])
 
         for widget in ("TCheckbutton", "TRadiobutton"):
             e.configure(widget, background=COR["nevoa"], padding=(0, 2))
             e.map(widget, background=[("active", COR["nevoa"])])
+        e.configure("Branco.TRadiobutton", background=COR["branco"])
+        e.map("Branco.TRadiobutton", background=[("active", COR["branco"])])
         e.configure("TCombobox", fieldbackground=COR["branco"], background=COR["branco"],
                     arrowcolor=COR["vinho"], padding=4)
         e.map("TCombobox", fieldbackground=[("readonly", COR["branco"])],
@@ -178,9 +210,12 @@ class App:
                 desligado, ligado = self._img(f"{tipo}_off"), self._img(f"{tipo}_on")
                 elemento = f"Fic.{tipo}.indicator"
                 e.element_create(elemento, "image", desligado, ("selected", ligado), sticky="w")
-                e.layout(widget, [("Checkbutton.padding", {"sticky": "nswe", "children": [
+                desenho = [("Checkbutton.padding", {"sticky": "nswe", "children": [
                     (elemento, {"side": "left", "sticky": ""}),
-                    ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})])
+                    ("Checkbutton.label", {"side": "left", "sticky": "nswe"})]})]
+                e.layout(widget, desenho)
+                if tipo == "radio":
+                    e.layout("Branco.TRadiobutton", desenho)
         except (tk.TclError, OSError):
             pass  # sem as imagens, fica a caixa padrão
 
@@ -221,6 +256,11 @@ class App:
         ttk.Button(barra, text="Adicionar pasta", command=self.escolher_pasta).pack(side="left", padx=6)
         ttk.Button(barra, text="Limpar lista", command=self.limpar).pack(side="left")
         ttk.Button(barra, text="Marcas aprendidas", command=self.abrir_marcas).pack(side="right")
+        self.btn_usuarios = ttk.Button(barra, text="Usuários e acessos", command=self.abrir_usuarios)
+        self.btn_sair = ttk.Button(barra, text="Sair", style="LinkNevoa.TButton", command=self.sair)
+        self.btn_sair.pack(side="right", padx=(0, 12))
+        self.lbl_usuario = ttk.Label(barra, text="", style="Usuario.TLabel")
+        self.lbl_usuario.pack(side="right")
 
         opcoes = ttk.Frame(self.raiz, padding=(18, 2, 18, 10))
         opcoes.pack(fill="x")
@@ -396,6 +436,8 @@ class App:
         self.adicionar(caminhos)
 
     def adicionar(self, caminhos):
+        if not self.sessao:
+            return  # sem login não faz nada
         ja_na_lista = {str(r.arquivo) for r in self.resultados.values()}
         novos = 0
         for c in caminhos:
@@ -439,6 +481,9 @@ class App:
         try:
             while True:
                 tipo, linha, resultado = self.saida.get_nowait()
+                if tipo == "tarefa":       # resultado de em_segundo_plano()
+                    linha(*resultado)      # aqui "linha" é a função ao_terminar
+                    continue
                 if tipo == "lendo":
                     self._atualizar_status(linha, "Lendo...")
                 else:
@@ -598,12 +643,7 @@ class App:
         import json
         self.cfg_online = self.var_online.get()
         self.cfg_preferencia = PREFERENCIAS.get(self.var_pref.get(), "fantasia")
-        try:
-            ARQUIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
-            ARQUIVO_CONFIG.write_text(json.dumps({"consultar_online": self.cfg_online,
-                                                  "preferencia": self.cfg_preferencia}), encoding="utf-8")
-        except OSError:
-            pass
+        self._salvar_config(consultar_online=self.cfg_online, preferencia=self.cfg_preferencia)
         # Reaplica nos PDFs já lidos usando o que já foi consultado (sem nova consulta)
         for linha, r in self.resultados.items():
             if r.fonte_marca not in ("receita", "pdf") or r.nome_manual \
@@ -613,6 +653,114 @@ class App:
             if info and r.receita_confirmada:
                 r.marca, r.fonte_marca = leitor.marca_pela_receita(info, self.cfg_preferencia), "receita"
                 self._redesenhar(linha)
+
+    def _salvar_config(self, **mudancas):
+        import json
+        config = self._ler_config()
+        config.update(mudancas)
+        try:
+            ARQUIVO_CONFIG.parent.mkdir(parents=True, exist_ok=True)
+            ARQUIVO_CONFIG.write_text(json.dumps(config), encoding="utf-8")
+        except OSError:
+            pass
+
+    # ------------------------------------------------- login e presença
+    def em_segundo_plano(self, funcao, ao_terminar):
+        """Roda `funcao` sem travar a janela; depois chama ao_terminar(ok, resultado_ou_erro)."""
+        def rodar():
+            try:
+                resultado = (True, funcao())
+            except acesso.ErroAcesso as e:
+                resultado = (False, e)
+            except Exception as e:  # erro inesperado: mostra em vez de sumir
+                resultado = (False, acesso.ErroAcesso(f"Erro inesperado: {e}"))
+            self.saida.put(("tarefa", ao_terminar, resultado))
+        threading.Thread(target=rodar, daemon=True).start()
+
+    def iniciar_acesso(self):
+        self.login.carregando()
+
+        def pronto(ok, valor):
+            if not ok:
+                self.login.sem_conexao(str(valor))
+            elif valor:
+                self.login.entrar()
+            else:
+                self.login.primeiro_acesso()
+
+        self.em_segundo_plano(acesso.sistema_configurado, pronto)
+
+    def ao_logar(self, sessao: acesso.Sessao, usuario: str):
+        self.sessao = sessao
+        self.ultimo_usuario = usuario
+        self._salvar_config(ultimo_usuario=usuario)
+        self.login.esconder()
+        tipo = " (administrador)" if sessao.eh_admin else ""
+        self.lbl_usuario.config(text=f"{sessao.nome}{tipo}")
+        if sessao.eh_admin:
+            self.btn_usuarios.pack(side="right", padx=(0, 12), before=self.lbl_usuario)
+        else:
+            self.btn_usuarios.pack_forget()
+        self.lbl_status.config(text=f"Olá, {sessao.nome.split()[0] if sessao.nome else sessao.usuario}.")
+        self._agendar_presenca()
+
+    def _agendar_presenca(self):
+        if self._presenca_agendada:
+            self.raiz.after_cancel(self._presenca_agendada)
+        self._presenca_agendada = self.raiz.after(acesso.INTERVALO_PRESENCA * 1000, self._pulsar)
+
+    def _pulsar(self):
+        """A cada minuto: avisa que está conectado e confere se o acesso continua liberado."""
+        sessao = self.sessao
+        if not sessao:
+            return
+
+        def pronto(ok, valor):
+            if sessao is not self.sessao:
+                return  # já saiu/trocou de usuário
+            if ok and not valor.get("ok"):
+                self.bloquear(acesso.Sessao.explicar(valor.get("motivo", "")))
+                return
+            if not ok and not isinstance(valor, acesso.SemConexao):
+                self.bloquear(str(valor))
+                return
+            if not ok:  # sem internet agora: continua e tenta de novo no próximo minuto
+                self.lbl_status.config(text="Sem conexão com o servidor. Tentando de novo...")
+            self._agendar_presenca()
+
+        self.em_segundo_plano(sessao.presenca, pronto)
+
+    def bloquear(self, aviso: str):
+        """Acesso retirado ou sessão expirada: volta para a tela de login."""
+        self.sessao = None
+        if self._presenca_agendada:
+            self.raiz.after_cancel(self._presenca_agendada)
+            self._presenca_agendada = None
+        if self.janela_usuarios:
+            self.janela_usuarios.fechar()
+        self.login.entrar(aviso=aviso)
+
+    def sair(self):
+        sessao = self.sessao
+        self.bloquear("")
+        if sessao:
+            self.em_segundo_plano(sessao.sair, lambda ok, valor: None)
+
+    def abrir_usuarios(self):
+        if not (self.sessao and self.sessao.eh_admin):
+            return
+        if self.janela_usuarios:
+            self.janela_usuarios.janela.lift()
+            return
+        self.janela_usuarios = JanelaUsuarios(self)
+
+    def fechar(self):
+        """Ao fechar a janela: avisa a saída (espera no máximo 4 s) e fecha."""
+        if self.sessao:
+            avisar = threading.Thread(target=self.sessao.sair, daemon=True)
+            avisar.start()
+            avisar.join(4)
+        self.raiz.destroy()
 
     def abrir_marcas(self):
         """Janela para ver e apagar o que o programa aprendeu."""
@@ -675,6 +823,8 @@ class App:
             n += 1
 
     def renomear(self):
+        if not self.sessao:
+            return
         if self.lidos < self.enfileirados:
             messagebox.showinfo("Aguarde", "Ainda há PDFs sendo lidos.")
             return

@@ -28,6 +28,24 @@ Funciona com PDFs digitais e também com **PDFs escaneados**, inclusive páginas
 
 Se você marcar *"Salvar cópias renomeadas em outra pasta"*, os originais ficam intactos.
 
+## Usuários, senhas e administrador
+
+O programa só abre depois do login. Os usuários ficam no projeto Supabase **renomeador-pedidos**: as senhas são guardadas criptografadas pelo Supabase, nunca no computador.
+
+**Primeiro acesso:** na primeira vez que o programa abrir, ele pede para criar a conta do **administrador** (nome, usuário e senha). Depois disso, essa tela não aparece mais.
+
+**O administrador** tem o botão **Usuários e acessos**, que mostra:
+
+- **quem está conectado agora**, em qual computador e quando deu o último sinal (o programa avisa o servidor a cada minuto);
+- o **histórico**: entradas, saídas e tudo o que o administrador fez;
+- os botões **Novo usuário**, **Retirar acesso** / **Devolver acesso**, **Redefinir senha**, **Tornar administrador** e **Excluir**.
+
+Ao **retirar o acesso** de quem está com o programa aberto, a tela dessa pessoa trava em até 1 minuto e volta para o login com o aviso "Seu acesso foi retirado pelo administrador". O administrador não consegue retirar o próprio acesso nem tirar o último administrador, para nunca ficar trancado para fora.
+
+O programa precisa de internet para entrar. Se a internet cair com o programa aberto, ele continua funcionando e volta a avisar o servidor quando a conexão voltar.
+
+Detalhes técnicos: `acesso.py` (login e presença), `telas_acesso.py` (telas), `supabase/migrations/` (tabelas e regras de segurança) e `supabase/functions/admin-usuarios/` (ações do administrador, que rodam no servidor, onde fica a chave de serviço).
+
 ## Instalação (para rodar pelo Python)
 
 Precisa do [Python 3.10+](https://www.python.org/downloads/). No Windows, marque "Add Python to PATH" na instalação.
@@ -102,6 +120,9 @@ Para gerar localmente: `pip install pillow` e `python ferramentas/gerar_icones.p
 app.py                 interface (tkinter)
 leitor.py              leitura do PDF, OCR e extração dos dados
 cnpj_online.py         consulta do CNPJ na Receita (com cache)
+acesso.py              login, presença e administração de usuários (Supabase)
+telas_acesso.py        telas de login, primeiro acesso e painel do administrador
+supabase/              tabelas, regras de segurança e função do servidor
 marcas.json            apelidos de marcas (editável)
 tests/test_leitor.py   testes da extração
 gerar_executavel.bat   gera o .exe com PyInstaller
