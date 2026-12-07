@@ -93,7 +93,7 @@ DANFE_JNG = DANFE.replace("COMERCIALELETRICAARICANDUVALTDA", "JOININGCOMERCIOELE
 def test_extrair_com_consulta(monkeypatch):
     monkeypatch.setattr(cnpj_online, "consultar", lambda cnpj: dict(BRASILAPI, fonte="BrasilAPI"))
     r = leitor.extrair([DANFE_JNG, PEDIDO_JNG], Path("x.pdf"), VAZIO, consultar_online=True)
-    assert r.receita_confirmada and not r.aviso
+    assert r.receita_confirmada and not r.duvida
     assert (r.marca, r.fonte_marca) == ("JNG", "receita")
     assert r.receita_razao.startswith("JOINING")
     assert r.novo_nome() == "JNG_NF_914315_PD_4659701.pdf"
@@ -114,7 +114,7 @@ def test_receita_que_nao_bate_com_o_pdf_nao_e_usada(monkeypatch):
     r = leitor.extrair([DANFE, PEDIDO], Path("x.pdf"), VAZIO, consultar_online=True)
     assert (r.marca, r.fonte_marca) == ("ARICANDUVA", "pdf")
     assert not r.receita_confirmada
-    assert "PADARIA PAO QUENTE" in r.aviso
+    assert "PADARIA PAO QUENTE" in r.duvida
 
 
 def test_tolera_erro_de_ocr_na_conferencia():

@@ -11,6 +11,7 @@ Onde cada dado é procurado (em ordem de confiança):
          2) "Nº 000.913.477" no cabeçalho da DANFE
          3) "NF 913477" nas observações do pedido
   PEDIDO "PEDIDO DE COMPRA NR: 4653501" (pedido da FIC)
+  CANHOTO DANFE emitida pela FIC (sem pedido de compra) -> CANHOTO_NF_<número>
   MARCA  1) o que o usuário já ensinou (marcas.json), pelo CNPJ ou pelo nome
          2) nome fantasia / razão social da Receita Federal, consultando o CNPJ
             na internet (cnpj_online.py) -> nome exato, sem erro de OCR
@@ -84,7 +85,9 @@ class Resultado:
     receita_razao: str = ""    # razão social oficial (consulta do CNPJ)
     receita_fantasia: str = ""  # nome fantasia oficial (consulta do CNPJ)
     receita_confirmada: bool = False  # o nome da Receita aparece escrito no PDF?
-    aviso: str = ""            # algo para o usuário conferir antes de renomear
+    duvida: str = ""           # dúvida sobre a empresa: o usuário deve abrir o PDF original
+    tipo: str = "pedido"       # "pedido" (pedido de compra + NF do fornecedor) ou "canhoto"
+    cliente: str = ""          # canhoto: para quem a FIC vendeu (destinatário da NF)
     nome_manual: str = ""      # nome digitado pelo usuário (tem prioridade)
     erro: str = ""
     texto: str = field(default="", repr=False)  # texto lido (útil p/ depurar)
@@ -93,6 +96,8 @@ class Resultado:
         """Monta o nome do arquivo. Partes que não foram encontradas ficam de fora."""
         if self.nome_manual:
             return self.nome_manual
+        if self.tipo == "canhoto":  # canhoto de NF emitida pela FIC
+            return f"CANHOTO_NF_{self.nf}.pdf" if self.nf else ""
         if not (self.nf or self.pedido):  # sem NF e sem pedido não renomeia
             return ""
         partes = [limpar_para_nome(self.marca)] if self.marca else []
@@ -106,6 +111,9 @@ class Resultado:
         """Atualiza a mensagem de erro conforme o que falta."""
         if self.nome_manual:
             self.erro = ""
+            return
+        if self.tipo == "canhoto":
+            self.erro = "" if self.nf else "Não encontrado: número da NF"
             return
         faltando = [n for n, v in (("marca", self.marca), ("pedido", self.pedido)) if not v]
         self.erro = ("Não encontrado: " + ", ".join(faltando)) if faltando else ""
@@ -295,15 +303,49 @@ def achar_pedido(texto: str) -> str:
     return m.group(1) if m else ""
 
 
-def achar_nf(paginas: list[str]) -> str:
+def eh_da_fic(chave: str) -> bool:
+    return chave[6:20].startswith(CNPJ_FIC)
+
+
+def eh_canhoto(paginas: list[str]) -> bool:
+    """
+    Canhoto = DANFE emitida PELA FIC (venda para cliente), devolvida assinada.
+    Não tem pedido de compra da FIC nem NF de fornecedor.
+    """
+    if any(RE_PEDIDO_FIC.search(t) for t in paginas):
+        return False
+    chaves = [c for t in paginas if eh_danfe(t) for c in achar_chaves(t)]
+    if any(not eh_da_fic(c) for c in chaves):
+        return False  # tem NF de fornecedor: não é canhoto
+    if any(eh_da_fic(c) for c in chaves):
+        return True
+    # Chave ilegível: reconhece pelo texto do canhoto "RECEBEMOS DE FIC ..."
+    return any("RECEBEMOSDEFIC" in t.replace(" ", "") and eh_danfe(t) for t in paginas)
+
+
+def achar_cliente_do_canhoto(paginas: list[str]) -> tuple[str, str]:
+    """Nome e CNPJ do destinatário (o cliente) na DANFE do canhoto."""
+    for texto in paginas:
+        m = re.search(r"DESTINATARIO\s*/?\s*REMETENTE[^\n]*\n[^\n]*RAZAO\s*SOCIAL[^\n]*\n([^\n]+)", texto)
+        if m:
+            linha = m.group(1)
+            cnpjs = achar_cnpjs(linha)
+            nome = re.split(r"\d{2}[.,]?\d{3}[.,]?\d{3}|\d{3}[.,]\d{3}[.,]\d{3}", linha)[0]
+            return nome.strip(" .-:"), (cnpjs[0] if cnpjs else "")
+    return "", ""
+
+
+def achar_nf(paginas: list[str], da_fic: bool = False) -> str:
+    """Número da NF. da_fic=True para canhotos (NF emitida pela própria FIC)."""
     danfes = [t for t in paginas if eh_danfe(t)]
     # 1) Chave de acesso: posições 26 a 34 são o número da NF
     for texto in danfes:
         for chave in achar_chaves(texto):
-            if not chave[6:20].startswith(CNPJ_FIC):  # NF emitida pelo fornecedor
+            if eh_da_fic(chave) == da_fic:  # pedido: NF do fornecedor / canhoto: NF da FIC
                 return str(int(chave[25:34]))
-    # 2) Cabeçalho da DANFE: "Nº 000.913.477", "N°000096695", "N.002.333.752"
+    # 2) Cabeçalho da DANFE: "Nº 000.913.477", "N°000096695", "NRO.: 000.028.135"
     padroes = [
+        r"NRO\s*\.?\s*(?:NOTA)?\s*[:.]?\s*(\d{3}[.,]\d{3}[.,]\d{3})(?![\d/-])",
         r"\bN\s*[º°O0\"'.]{0,3}\s*[:.]?\s*(\d{3}[.,]\d{3}[.,]\d{3})(?![\d/-])",
         r"\bN\s*[º°\"'.]{1,3}\s*[:.]?\s*(\d{6,9})(?![\d/.-])",
         r"(?<![\d./-])(\d{3}\.\d{3}\.\d{3})(?![\d./-])",
@@ -534,6 +576,9 @@ def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None,
     r.texto = "\n\n----- página -----\n\n".join(paginas)
     marcas = carregar_marcas() if marcas is None else marcas
 
+    if eh_canhoto(paginas):
+        return extrair_canhoto(r, paginas, consultar_online)
+
     r.pedido = next((m.group(1) for t in paginas if (m := RE_PEDIDO_FIC.search(t))), "") \
         or next((p for p in map(achar_pedido, paginas) if p), "")
     r.nf = achar_nf(paginas)
@@ -568,12 +613,48 @@ def extrair(paginas: list[str], caminho: Path, marcas: dict | None = None,
                     if not r.marca_aprendida and oficial:
                         r.marca, r.fonte_marca = oficial, "receita"
                 elif not r.marca_aprendida:
-                    # Não bate com o PDF: mantém o nome lido e pede conferência
-                    r.aviso = (f"Conferir: o CNPJ {formatar_cnpj(cnpj)} é de "
-                               f"\"{r.receita_razao}\", mas esse nome não aparece no PDF")
+                    # Não bate com o PDF: mantém o nome lido e marca a dúvida
+                    r.duvida = (f"O CNPJ {formatar_cnpj(cnpj)} é de \"{r.receita_razao}\", "
+                                "mas esse nome não aparece no PDF")
                     if not r.marca and oficial:
                         r.marca, r.fonte_marca = oficial, "receita"
                 break
+    if not r.duvida:
+        r.duvida = duvida_sobre_empresa(r, paginas)
+    r.conferir()
+    return r
+
+
+def duvida_sobre_empresa(r: Resultado, paginas: list[str]) -> str:
+    """
+    O programa tem certeza da empresa? Tem quando: o usuário já ensinou (aprendida),
+    ou a Receita confirmou, ou o nome lido no pedido também aparece na nota fiscal
+    (duas fontes independentes). Senão, explica a dúvida.
+    """
+    if not r.marca:
+        return "Não identifiquei a empresa"
+    if r.fonte_marca == "aprendida" or (r.fonte_marca == "receita" and r.receita_confirmada):
+        return ""
+    nome = compactar(r.marca)
+    pag_pedido = next((i for i, t in enumerate(paginas) if RE_PEDIDO_FIC.search(t)), None)
+    outras = [t for i, t in enumerate(paginas) if i != pag_pedido]
+    if pag_pedido is not None and outras:
+        if len(nome) >= 3 and aparece_no_texto(nome, compactar(" ".join(outras)), len(nome) // 5):
+            return ""
+        return "O nome da empresa só foi lido no pedido; a nota fiscal não confirma"
+    return "O nome da empresa foi lido de um lugar só, sem confirmação"
+
+
+def extrair_canhoto(r: Resultado, paginas: list[str], consultar_online: bool) -> Resultado:
+    """Canhoto de NF emitida pela FIC: o nome é CANHOTO_NF_<número>."""
+    r.tipo = "canhoto"
+    r.nf = achar_nf(paginas, da_fic=True)
+    r.cliente, cnpj_cliente = achar_cliente_do_canhoto(paginas)
+    if consultar_online and cnpj_cliente:  # nome oficial do cliente, só para conferência
+        import cnpj_online
+        info = cnpj_online.consultar(cnpj_cliente)
+        if info and info.get("razao_social"):
+            r.cliente = info["razao_social"]
     r.conferir()
     return r
 
@@ -657,12 +738,14 @@ def aplicar_aprendizado(resultado: Resultado, marcas: dict) -> bool:
             continue
         compacto = compactar(razao)
         marca = next((m for t, m in marcas["por_nome"].items() if t and t in compacto), None)
-    if marca and marca != resultado.marca:
-        resultado.marca, resultado.marca_aprendida = marca, True
-        resultado.fonte_marca = "aprendida"
-        resultado.conferir()
-        return True
-    return False
+    if resultado.tipo == "canhoto" or not marca:
+        return False
+    mudou = marca != resultado.marca or bool(resultado.duvida)
+    resultado.marca, resultado.marca_aprendida = marca, True
+    resultado.fonte_marca = "aprendida"
+    resultado.duvida = ""  # o usuário já ensinou: não há mais dúvida
+    resultado.conferir()
+    return mudou
 
 
 def interpretar_nome(nome: str) -> dict:

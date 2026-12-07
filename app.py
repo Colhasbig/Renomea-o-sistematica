@@ -15,8 +15,10 @@ Rodar:  python app.py
 
 from __future__ import annotations
 
+import os
 import queue
 import shutil
+import subprocess
 import sys
 import threading
 import tkinter as tk
@@ -57,12 +59,13 @@ COR = {
     "borda": "#DADDE2",
     "grafite": "#22262B",    # texto principal
     "ardosia": "#6B7280",    # texto secundário
-    "selecao": "#FBE3E4",
+    "selecao": "#DCE3EC",    # seleção neutra: vermelho na tabela só significa "conferir"
 }
 # Cores de cada situação na tabela: (fundo, texto)
 SITUACAO = {
     "ok": ("#FFFFFF", "#22262B"),
     "revisar": ("#FFF5D9", "#7A5200"),
+    "duvida": ("#F7C6CA", "#8E0F18"),   # dúvida sobre a empresa: abrir o PDF original
     "erro": ("#FDECEC", "#B42318"),
     "feito": ("#F4F5F7", "#8A9099"),
     "fila": ("#FFFFFF", "#8A9099"),
@@ -255,6 +258,7 @@ class App:
         ttk.Button(barra, text="Adicionar PDFs", command=self.escolher_arquivos).pack(side="left")
         ttk.Button(barra, text="Adicionar pasta", command=self.escolher_pasta).pack(side="left", padx=6)
         ttk.Button(barra, text="Limpar lista", command=self.limpar).pack(side="left")
+        ttk.Button(barra, text="Abrir PDF original", command=self.abrir_selecionado).pack(side="left", padx=6)
         ttk.Button(barra, text="Marcas aprendidas", command=self.abrir_marcas).pack(side="right")
         self.btn_usuarios = ttk.Button(barra, text="Usuários e acessos", command=self.abrir_usuarios)
         self.btn_sair = ttk.Button(barra, text="Sair", style="LinkNevoa.TButton", command=self.sair)
@@ -293,6 +297,7 @@ class App:
         rolagem.pack(side="right", fill="y")
         for tag, (fundo, texto) in SITUACAO.items():
             self.tabela.tag_configure(tag, background=fundo, foreground=texto)
+        self.tabela.tag_configure("duvida", font=self._fonte(10, "bold"))  # "grifado"
         self.tabela.bind("<Double-1>", self._editar_celula)
         self.tabela.bind("<Delete>", lambda e: self.remover_selecionados())
         self.tabela.bind("<Motion>", self._mostrar_dica)
@@ -308,10 +313,10 @@ class App:
         # ---- rodapé: contadores, mensagem e progresso
         rodape = ttk.Frame(self.raiz, padding=(18, 10))
         rodape.pack(fill="x")
-        self.lbl_contadores = tk.Text(rodape, height=1, width=46, borderwidth=0, highlightthickness=0,
+        self.lbl_contadores = tk.Text(rodape, height=1, width=70, borderwidth=0, highlightthickness=0,
                                       background=COR["nevoa"], font=self._fonte(10), cursor="arrow")
         self.lbl_contadores.pack(side="left")
-        for tag, cor in (("ok", "#1E8449"), ("revisar", "#C98A00"), ("erro", "#B42318"),
+        for tag, cor in (("ok", "#1E8449"), ("duvida", "#A1121C"), ("revisar", "#C98A00"), ("erro", "#B42318"),
                          ("feito", "#8A9099")):
             self.lbl_contadores.tag_configure(tag, foreground=cor)
         self.progresso = ttk.Progressbar(rodape, mode="determinate", length=200,
@@ -377,7 +382,7 @@ class App:
 
     def _atualizar_resumo(self):
         """Contadores do rodapé, texto do botão principal e área vazia."""
-        contagem = {"ok": 0, "revisar": 0, "erro": 0, "feito": 0, "fila": 0}
+        contagem = {"ok": 0, "duvida": 0, "revisar": 0, "erro": 0, "feito": 0, "fila": 0}
         for linha in self.tabela.get_children():
             tags = self.tabela.item(linha, "tags")
             contagem[tags[0] if tags and tags[0] in contagem else "fila"] += 1
@@ -395,7 +400,7 @@ class App:
         t.config(state="normal")
         t.delete("1.0", "end")
         partes = [("ok", "prontos" if contagem["ok"] != 1 else "pronto"),
-                  ("revisar", "para conferir"), ("erro", "com erro"),
+                  ("duvida", "com dúvida na empresa"), ("revisar", "para conferir"), ("erro", "com erro"),
                   ("feito", "renomeados" if contagem["feito"] != 1 else "renomeado")]
         for tag, rotulo in partes:
             if contagem[tag]:
@@ -514,12 +519,15 @@ class App:
         if status is None:
             if r.erro and not novo:
                 status, tag = f"✕ {r.erro}", "erro"
+            elif r.duvida:
+                status, tag = (f"✕ Dúvida na empresa: abra o PDF original (duplo clique no nome "
+                               f"do arquivo). {r.duvida}"), "duvida"
             elif r.erro:
                 status, tag = f"⚠ {r.erro}", "revisar"
-            elif r.aviso:
-                status, tag = f"⚠ {r.aviso}", "revisar"
             elif r.nome_manual:
                 status, tag = "✓ Nome digitado", "ok"
+            elif r.tipo == "canhoto":
+                status, tag = "✓ Pronto, canhoto de NF da FIC", "ok"
             else:
                 detalhes = []
                 if not r.nf:
@@ -536,7 +544,12 @@ class App:
             else (fantasia or r.receita_razao)
         if fornecedor and not r.receita_confirmada:
             fornecedor = "⚠ " + fornecedor
-        self.tabela.item(linha, values=(r.arquivo.name, r.marca, r.nf, r.pedido,
+        marca = r.marca
+        if r.tipo == "canhoto":
+            marca, fornecedor = "Canhoto", (f"Cliente: {r.cliente}" if r.cliente else "")
+        elif r.duvida and tag == "duvida":
+            marca = f"{r.marca}  (?)" if r.marca else "(?)"
+        self.tabela.item(linha, values=(r.arquivo.name, marca, r.nf, r.pedido,
                                         fornecedor or "—", novo, status), tags=(tag,))
         self._atualizar_resumo()
 
@@ -547,11 +560,17 @@ class App:
         if not linha or not coluna:
             return
         nome_coluna = COLUNAS[int(coluna[1:]) - 1]
+        if nome_coluna == "arquivo":
+            self.abrir_pdf(linha)
+            return
         if nome_coluna not in EDITAVEIS:
             return
         x, y, larg, alt = self.tabela.bbox(linha, coluna)
         caixa = ttk.Entry(self.tabela)
-        caixa.insert(0, self.tabela.set(linha, nome_coluna))
+        r = self.resultados[linha]
+        atual = {"marca": r.marca if r.tipo != "canhoto" else ""}.get(nome_coluna,
+                                                                     self.tabela.set(linha, nome_coluna))
+        caixa.insert(0, atual)
         caixa.select_range(0, "end")
         caixa.place(x=x, y=y, width=larg, height=alt)
         caixa.focus()
@@ -572,23 +591,32 @@ class App:
         if "feito" in self.tabela.item(linha, "tags"):
             return  # já renomeado: não mexe mais
         marca_antes = r.marca
-        r.aviso = ""  # o usuário mexeu: considera conferido
+        tinha_duvida = bool(r.duvida)
+        r.duvida = ""  # o usuário conferiu
         if coluna == "novo":
             partes = leitor.interpretar_nome(valor)
-            if partes:  # seguiu o padrão MARCA_NF_x_PD_y: separa e aprende
+            if partes and partes["marca"] == "CANHOTO" and partes["nf"] and not partes["pedido"]:
+                r.tipo, r.nf, r.nome_manual = "canhoto", partes["nf"], ""
+            elif partes:  # seguiu o padrão MARCA_NF_x_PD_y: separa e aprende
+                r.tipo = "pedido"
                 r.marca, r.nf, r.pedido = partes["marca"], partes["nf"], partes["pedido"]
                 r.nome_manual = ""
             else:       # nome livre: usa como está
                 r.nome_manual = leitor.nome_de_arquivo_livre(valor)
         elif coluna == "marca":
-            r.marca, r.nome_manual = leitor.limpar_para_nome(valor), ""
+            if r.tipo == "canhoto" and valor:
+                r.tipo = "pedido"  # o usuário disse que não é canhoto
+            if valor:
+                r.marca, r.nome_manual = leitor.limpar_para_nome(valor), ""
         else:
+            if r.tipo == "canhoto" and coluna == "pedido" and valor:
+                r.tipo = "pedido"
             setattr(r, coluna, "".join(ch for ch in valor if ch.isdigit()))
             r.nome_manual = ""
         r.conferir()
 
-        # Aprendizado: a marca mudou na mão => guarda para o fornecedor
-        if r.marca and r.marca != marca_antes:
+        # Aprendizado: a marca mudou na mão (ou foi confirmada numa linha com dúvida)
+        if r.tipo == "pedido" and r.marca and (r.marca != marca_antes or tinha_duvida):
             onde = leitor.aprender(r, r.marca, self.marcas)
             r.marca_aprendida = True
             outras = self._reaplicar_aprendizado(ignorar=linha)
@@ -601,6 +629,31 @@ class App:
                 msg += ". Atenção: não consegui salvar o marcas.json"
             self.lbl_status.config(text=msg)
         self._redesenhar(linha)
+
+    # ------------------------------------------------------- abrir o PDF
+    def abrir_pdf(self, linha):
+        """Abre o PDF original no leitor de PDF do computador, para conferir."""
+        r = self.resultados.get(linha)
+        if not r or not r.arquivo.exists():
+            messagebox.showwarning("Abrir PDF", "Não encontrei o arquivo. Ele foi movido ou apagado?")
+            return
+        try:
+            if sys.platform == "win32":
+                os.startfile(r.arquivo)  # noqa: S606  (abre com o programa padrão de PDF)
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(r.arquivo)])
+            else:
+                subprocess.Popen(["xdg-open", str(r.arquivo)])
+        except OSError as e:
+            messagebox.showwarning("Abrir PDF", f"Não consegui abrir o PDF: {e}")
+
+    def abrir_selecionado(self):
+        selecao = self.tabela.selection()
+        if not selecao:
+            self.lbl_status.config(text="Selecione um arquivo na lista para abrir o PDF original.")
+            return
+        for linha in selecao[:5]:  # no máximo 5 de uma vez
+            self.abrir_pdf(linha)
 
     def _reaplicar_aprendizado(self, ignorar=None) -> int:
         mudou = 0
@@ -624,11 +677,18 @@ class App:
                   and "feito" not in self.tabela.item(l, "tags")]
         if len(linhas) < 2:
             return
-        menor = min((self.resultados[l].marca for l in linhas), key=len)
+        # Se algum PDF desse CNPJ tem a empresa confirmada, ele resolve a dúvida dos outros
+        confiaveis = [self.resultados[l].marca for l in linhas if not self.resultados[l].duvida]
+        menor = min(confiaveis or [self.resultados[l].marca for l in linhas], key=len)
         for l in linhas:
             r = self.resultados[l]
             if r.marca != menor and r.marca.startswith(menor):
                 r.marca = menor
+                if confiaveis:
+                    r.duvida = ""
+                self._redesenhar(l)
+            elif r.duvida and confiaveis and r.marca == menor:
+                r.duvida = ""
                 self._redesenhar(l)
 
     # ------------------------------------------------------ configurações
@@ -834,26 +894,27 @@ class App:
             if not self.pasta_destino:
                 return
 
-        com_aviso = [l for l, r in self.resultados.items()
-                     if r.aviso and r.novo_nome() and "feito" not in self.tabela.item(l, "tags")]
-        incluir_avisos = True
-        if com_aviso:
+        com_duvida = [l for l, r in self.resultados.items()
+                      if r.duvida and r.novo_nome() and "feito" not in self.tabela.item(l, "tags")]
+        incluir_duvidas = False
+        if com_duvida:
             resposta = messagebox.askyesnocancel(
-                "Conferir antes",
-                f"{len(com_aviso)} arquivo(s) estão em amarelo: o nome do fornecedor na "
-                "Receita não bate com o que está escrito no PDF.\n\n"
+                "Dúvida na empresa",
+                f"{len(com_duvida)} arquivo(s) estão em vermelho: o programa não tem certeza "
+                "de qual é a empresa. Abra o PDF original para conferir (duplo clique no nome "
+                "do arquivo) e corrija ou confirme a marca na tabela.\n\n"
                 "Sim = renomear todos mesmo assim\n"
-                "Não = renomear só os que estão OK (os amarelos ficam para você conferir)\n"
-                "Cancelar = não renomear nada")
+                "Não = renomear só os que estão OK (os vermelhos ficam para conferir)\n"
+                "Cancelar = não renomear nada", icon="warning")
             if resposta is None:
                 return
-            incluir_avisos = resposta
+            incluir_duvidas = resposta
 
         feitos, pulados, falhas = [], 0, []
         for linha, r in self.resultados.items():
             novo_nome = r.novo_nome()
             tag_atual = self.tabela.item(linha, "tags")
-            if not novo_nome or "feito" in tag_atual or (r.aviso and not incluir_avisos):
+            if not novo_nome or "feito" in tag_atual or (r.duvida and not incluir_duvidas):
                 pulados += 1
                 continue
             pasta = self.pasta_destino if copiar else r.arquivo.parent

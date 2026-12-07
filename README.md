@@ -14,6 +14,14 @@ ARICANDUVA_PD_4659701.pdf
 
 Funciona com PDFs digitais e também com **PDFs escaneados**, inclusive páginas escaneadas de lado, (CamScanner etc.), usando OCR que roda no próprio computador, sem internet e sem instalar nada além dos pacotes Python.
 
+**Canhotos:** o programa também reconhece canhotos de notas fiscais emitidas pela própria FIC (a DANFE de venda que volta assinada pelo cliente) e nomeia assim:
+
+```
+CANHOTO_NF_28135.pdf
+```
+
+O número vem da chave de acesso da nota. A coluna Fornecedor mostra o cliente, para conferência.
+
 ## Como usar
 
 1. Abra o programa.
@@ -58,6 +66,18 @@ python app.py
 ### Gerar o executável (Windows)
 
 Dê dois cliques em `gerar_executavel.bat`. O programa fica em `dist\RenomeadorPedidos\`. O `marcas.json` fica ao lado do executável e pode ser editado sem gerar o programa de novo.
+
+## Quando o programa tem dúvida sobre a empresa
+
+A linha fica **vermelha, em negrito**, com **(?)** ao lado da marca e a mensagem *"Dúvida na empresa: abra o PDF original"*. Isso acontece quando o nome da empresa não foi confirmado por uma segunda fonte:
+
+- não está no que o programa já aprendeu;
+- não foi confirmado pela Receita (ou a Receita trouxe outra empresa);
+- foi lido só no pedido e não aparece na nota fiscal, ou não deu para ler.
+
+O que fazer: dê **duplo clique no nome do arquivo** (ou use **Abrir PDF original**), confira a empresa e corrija ou confirme a marca na tabela. O programa aprende com isso e, nos próximos PDFs desse fornecedor, não terá mais dúvida. Se outro PDF do mesmo CNPJ na lista tiver a empresa confirmada, a dúvida é resolvida sozinha.
+
+Ao clicar em **Renomear** com linhas vermelhas, o programa pergunta se renomeia mesmo assim ou só as que estão certas.
 
 ## Como ele encontra cada informação
 
