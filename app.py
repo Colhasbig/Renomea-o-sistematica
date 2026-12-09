@@ -72,6 +72,12 @@ SITUACAO = {
 }
 
 
+# Login DESLIGADO (09/12/2026, pedido urgente do Nicolas: "preciso usar sem cadastro").
+# O programa abre direto, sem usuário e senha, e não fala com o servidor.
+# Para religar o login, troque para True (o resto do login continua pronto no código).
+EXIGIR_LOGIN = False
+
+
 class App:
     def __init__(self, raiz: tk.Tk):
         self.raiz = raiz
@@ -106,8 +112,13 @@ class App:
         threading.Thread(target=self._trabalhador, daemon=True).start()
         self._conferir_saida()
         raiz.protocol("WM_DELETE_WINDOW", self.fechar)
-        self.login = PainelLogin(self)
-        self.iniciar_acesso()
+        if EXIGIR_LOGIN:
+            self.login = PainelLogin(self)
+            self.iniciar_acesso()
+        else:
+            self.login = None
+            self.btn_sair.pack_forget()  # sem conta, não há de onde "sair"
+            self.lbl_status.config(text="Pronto. Adicione os PDFs dos pedidos.")
 
     # ------------------------------------------------------------------ tela
     def _img(self, nome: str) -> tk.PhotoImage:
@@ -440,8 +451,12 @@ class App:
                 caminhos.append(p)
         self.adicionar(caminhos)
 
+    def liberado(self) -> bool:
+        """Pode usar? Com o login desligado, sempre; senão, só com alguém logado."""
+        return not EXIGIR_LOGIN or self.sessao is not None
+
     def adicionar(self, caminhos):
-        if not self.sessao:
+        if not self.liberado():
             return  # sem login não faz nada
         ja_na_lista = {str(r.arquivo) for r in self.resultados.values()}
         novos = 0
@@ -883,7 +898,7 @@ class App:
             n += 1
 
     def renomear(self):
-        if not self.sessao:
+        if not self.liberado():
             return
         if self.lidos < self.enfileirados:
             messagebox.showinfo("Aguarde", "Ainda há PDFs sendo lidos.")

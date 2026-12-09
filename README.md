@@ -38,7 +38,9 @@ Se você marcar *"Salvar cópias renomeadas em outra pasta"*, os originais ficam
 
 ## Usuários, senhas e administrador
 
-O programa só abre depois do login. Os usuários ficam no projeto Supabase **renomeador-pedidos**: as senhas são guardadas criptografadas pelo Supabase, nunca no computador.
+> **Login DESLIGADO desde 09/12/2026:** o programa abre direto, sem usuário e senha (`EXIGIR_LOGIN = False` no `app.py`). Para religar, troque para `True`. O texto abaixo descreve como funciona com o login ligado.
+
+Com o login ligado, o programa só abre depois do login. Os usuários ficam no projeto Supabase **renomeador-pedidos**: as senhas são guardadas criptografadas pelo Supabase, nunca no computador.
 
 **Primeiro acesso:** na primeira vez que o programa abrir, ele pede para criar a conta do **administrador** (nome, usuário e senha). Depois disso, essa tela não aparece mais.
 

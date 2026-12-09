@@ -4,6 +4,9 @@ on:
   push:
   workflow_dispatch:
 
+permissions:
+  contents: write   # para publicar o .exe em Releases
+
 jobs:
   exe:
     runs-on: windows-latest
@@ -50,3 +53,19 @@ jobs:
           name: RenomeadorPedidos-Windows
           path: pacote/
           retention-days: 30
+
+      # Link fixo para baixar (Releases), sem precisar entrar no GitHub.
+      - name: Montar o zip
+        shell: pwsh
+        run: Compress-Archive -Path pacote\* -DestinationPath RenomeadorPedidos-Windows.zip -Force
+
+      - name: Publicar em Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: renomeador-v${{ github.run_number }}
+          name: Renomeador de Pedidos v${{ github.run_number }} (${{ github.ref_name }})
+          target_commitish: ${{ github.sha }}
+          body: |
+            Baixe o **RenomeadorPedidos-Windows.zip**, extraia (botão direito > Extrair tudo) e abra o **RenomeadorPedidos.exe**.
+            Esta versão abre direto, sem login.
+          files: RenomeadorPedidos-Windows.zip
